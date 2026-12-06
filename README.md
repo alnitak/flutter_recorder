@@ -224,6 +224,20 @@ Recorder.instance.setWebAudioConstraints(
 - [`GStreamer`](https://gstreamer.freedesktop.org/documentation/installing/index.html?gi-language=c) is installed by default on most distributions, but if not, please [install it](https://gstreamer.freedesktop.org/documentation/installing/on-linux.html?gi-language=c) through your distribution's package manager.
 - Installing Flutter using `snap` could cause compilation problems with native plugins. The only solution is to uninstall it with `sudo snap remove flutter` and install it the [official way](https://flutter-ko.dev/get-started/install/linux).
 
+### 🤝 Using it with `flutter_soloud`
+
+`flutter_recorder` and [flutter_soloud](https://pub.dev/packages/flutter_soloud) can be used in the same app. A few things to know:
+
+- **Imports**: both packages export `AudioVisualizationData`, `FilterParam`, `VisualizationChannel` and `VisualizationKind`. Where you use one of these names, import one of the packages with a prefix:
+  ```dart
+  import 'package:flutter_recorder/flutter_recorder.dart' as rec;
+  import 'package:flutter_soloud/flutter_soloud.dart';
+  ```
+- **iOS audio session**: neither plugin configures the `AVAudioSession`, and the default session of an app has no input. Pass an `iosInputPreset` to `Recorder.instance.init()`, or configure a `playAndRecord` session yourself, for example with the [audio_session](https://pub.dev/packages/audio_session) package. Without one of the two the recorder cannot open the microphone and `init()` throws. A preset sets the session of the whole app, so it also applies to what `flutter_soloud` plays.
+- **Echo cancellation**: the output of the SoLoud mixer has the sample rate and the channels of the SoLoud engine, and `feedPlaybackData` does not resample it. Initialize the two plugins with the same sample rate and pass the channels of the engine to `feedPlaybackData`, see [Mode B](#mode-b-external-playback-reference-voip--gaming--smart-assistants).
+- **Web**: add the script of each plugin to `web/index.html`, as its README shows.
+- **System Xiph libraries**: when you enable them for `flutter_recorder`, enable them for `flutter_soloud` too, see [Using system Xiph libraries](#using-system-xiph-libraries-linux-macos-windows).
+
 ## 🤖 AI Agent Skills
 
 `flutter_recorder` includes bundled **Agent Skills** (`SKILL.md` instruction files) to help AI coding agents (Claude, Cursor, Gemini, GitHub Copilot, Cline, Codex, OpenCode, etc.) generate correct, high-performance code for all features of this audio recorder plugin.
@@ -449,9 +463,15 @@ recorder.setLoopback(enable: true);
 // Keep native loopback off so mic audio is not duplicated
 recorder.setLoopback(enable: false);
 
-// Capture loudspeaker audio from flutter_soloud (or your VoIP decoder) and feed it to AEC:
+// Capture loudspeaker audio from flutter_soloud (or your VoIP decoder) and feed it to AEC.
+// The reference is not resampled: initialize SoLoud and the recorder with the same
+// sample rate. Pass its channels too: SoLoud is stereo by default.
 soloud.startMixerOutputStream(format: MixerOutputFormat.pcmF32le).listen((mixerData) {
-  recorder.feedPlaybackData(mixerData, format: PCMFormat.f32le);
+  recorder.feedPlaybackData(
+    mixerData,
+    format: PCMFormat.f32le,
+    channels: RecorderChannels.stereo,
+  );
 });
 ```
 - **Voice Calls / Video Conferencing**: Eliminates remote caller echo when loudspeaker is active.
