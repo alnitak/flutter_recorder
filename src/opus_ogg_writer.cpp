@@ -4,13 +4,14 @@
 #include <time.h>
 
 #ifdef __EMSCRIPTEN__
+#include "web_save.h"
 #include <emscripten/emscripten.h>
 #endif
 
 namespace WriteAudio {
 
 OpusOggWriter::OpusOggWriter()
-    : mIsRecording(false), mGranulePos(0), mPacketNo(0)
+    : mIsRecording(false), mGranulePos(0), mPacketNo(0), mPreSkip(0)
 #ifndef __EMSCRIPTEN__
       ,
       mFile(nullptr)
@@ -25,34 +26,39 @@ CaptureErrors OpusOggWriter::init(const char *path,
   close();
 
   mDeviceConfig = deviceConfig;
-  mIsRecording = true;
 
-#ifndef __EMSCRIPTEN__
-  mFile = fopen(path, "wb");
-  if (mFile == nullptr) {
-    mIsRecording = false;
-    return failedToInitializeRecording;
-  }
-#else
-  mFileName = path != nullptr ? path : "output.opus";
-  mData.clear();
-#endif
-
+  // The encoder comes first: when there is none for this audio no file is
+  // made, and none is left open.
   CaptureErrors pipelineError = mPipeline.init(
       deviceConfig.capture.format, deviceConfig.capture.channels,
       deviceConfig.sampleRate);
   if (pipelineError != captureNoError) {
-    mIsRecording = false;
     return pipelineError;
   }
+
+#ifndef __EMSCRIPTEN__
+  mFile = fopen(path, "wb");
+  if (mFile == nullptr) {
+    mPipeline.reset();
+    return failedToInitializeRecording;
+  }
+#else
+  mFileName = (path != nullptr && std::strlen(path) > 0) ? path : "output.opus";
+  mData.clear();
+#endif
+
+  mIsRecording = true;
 
   mPipeline.onPacket = [this](const unsigned char *packet, int packetSize) {
     writePacket(packet, packetSize);
   };
+  mPreSkip = mPipeline.lookahead();
+  mPendingPacket.clear();
 
   ogg_stream_init(&mOggStream, static_cast<int>(time(nullptr)));
   writeHeaderPages();
-  flushPages();
+  // Each header ends its page: the audio starts on a page of its own.
+  flushPages(true);
 
   return captureNoError;
 }
@@ -63,7 +69,9 @@ void OpusOggWriter::writeHeaderPages() {
   std::memcpy(head, "OpusHead", 8);
   head[8] = 1; // version
   head[9] = static_cast<unsigned char>(mDeviceConfig.capture.channels);
-  const int preSkip = 3840; // 80 ms at 48 kHz
+  // What a player drops from the start of what it decodes. The encoder is
+  // late by this much, so the first frame played is the first one recorded.
+  const int preSkip = mPreSkip;
   head[10] = static_cast<unsigned char>(preSkip & 0xFF);
   head[11] = static_cast<unsigned char>((preSkip >> 8) & 0xFF);
   const ma_uint32 originalRate = mDeviceConfig.sampleRate;
@@ -119,23 +127,45 @@ CaptureErrors OpusOggWriter::write(const void *pFramesIn,
 }
 
 void OpusOggWriter::writePacket(const unsigned char *packet, int packetSize) {
+  writePendingPacket(false);
+  mPendingPacket.assign(packet, packet + packetSize);
+}
+
+void OpusOggWriter::writePendingPacket(bool last) {
+  if (mPendingPacket.empty()) {
+    return;
+  }
+
+  // The position of a packet is where it ends.
+  mGranulePos += (48000 * 20) / 1000; // 20 ms at 48 kHz
+
   ogg_packet op;
-  op.packet = const_cast<unsigned char *>(packet);
-  op.bytes = packetSize;
+  op.packet = mPendingPacket.data();
+  op.bytes = static_cast<long>(mPendingPacket.size());
   op.b_o_s = 0;
-  op.e_o_s = 0;
+  op.e_o_s = last ? 1 : 0;
   op.granulepos = mGranulePos;
+  if (last) {
+    // The last packet ends where the audio ends: a player drops the silence
+    // the encoder was given after it.
+    const ogg_int64_t end =
+        mPreSkip + static_cast<ogg_int64_t>(mPipeline.frames());
+    if (end < op.granulepos) {
+      op.granulepos = end;
+    }
+  }
   op.packetno = mPacketNo++;
 
   ogg_stream_packetin(&mOggStream, &op);
-  mGranulePos += (48000 * 20) / 1000; // 20 ms at 48 kHz
+  mPendingPacket.clear();
 
   flushPages();
 }
 
-void OpusOggWriter::flushPages() {
+void OpusOggWriter::flushPages(bool endPage) {
   ogg_page page;
-  while (ogg_stream_pageout(&mOggStream, &page) != 0) {
+  while ((endPage ? ogg_stream_flush(&mOggStream, &page)
+                  : ogg_stream_pageout(&mOggStream, &page)) != 0) {
     writeOggPage(&page);
   }
 }
@@ -157,21 +187,23 @@ void OpusOggWriter::close() {
     return;
   }
 
-  mPipeline.flush();
-
-  ogg_packet op;
-  op.packet = nullptr;
-  op.bytes = 0;
-  op.b_o_s = 0;
-  op.e_o_s = 1;
-  op.granulepos = mGranulePos;
-  op.packetno = mPacketNo++;
-  ogg_stream_packetin(&mOggStream, &op);
-
-  ogg_page page;
-  while (ogg_stream_flush(&mOggStream, &page) != 0) {
-    writeOggPage(&page);
+  // The encoder is late by its lookahead: that much silence after the audio
+  // makes it give the last of it.
+  mPipeline.flush(mPreSkip);
+  if (!mPendingPacket.empty()) {
+    writePendingPacket(true);
+  } else {
+    // Nothing was recorded: an empty packet ends the stream.
+    ogg_packet op;
+    op.packet = nullptr;
+    op.bytes = 0;
+    op.b_o_s = 0;
+    op.e_o_s = 1;
+    op.granulepos = mGranulePos;
+    op.packetno = mPacketNo++;
+    ogg_stream_packetin(&mOggStream, &op);
   }
+  flushPages(true);
 
   ogg_stream_clear(&mOggStream);
   mPipeline.reset();
@@ -182,29 +214,8 @@ void OpusOggWriter::close() {
     mFile = nullptr;
   }
 #else
-  EM_ASM(
-      {
-        const data = new Uint8Array(HEAPU8.subarray($0, $0 + $1));
-        const blob = new Blob([data], {type : 'audio/ogg'});
-        if (window.showSaveFilePicker) {
-          window.showSaveFilePicker({
-                suggestedName : UTF8ToString($2) || 'output.opus',
-                types : [ { description : 'Ogg Opus file', accept : {'audio/ogg' : ['.opus', '.ogg']} } ]
-              })
-              .then(handle => handle.createWritable())
-              .then(writable => writable.write(blob))
-              .then(() => writable.close())
-              .catch(err => console.error('Error saving Opus file:', err));
-        } else {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = UTF8ToString($2) || 'output.opus';
-          link.click();
-          URL.revokeObjectURL(url);
-        }
-      },
-      mData.data(), mData.size(), mFileName.c_str());
+  saveFileFromBrowser(mData.data(), mData.size(), mFileName.c_str(),
+                      "audio/ogg", "Ogg Opus file", ".opus,.ogg");
   mData.clear();
 #endif
 

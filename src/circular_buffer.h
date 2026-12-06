@@ -29,7 +29,23 @@ public:
 
     void push(const std::vector<T> &values)
     {
-        unsigned int numValues = (unsigned int)values.size();
+        push(values.data(), (unsigned int)values.size());
+    }
+
+    void push(const T *values, unsigned int numValues)
+    {
+        if (maxSize == 0 || numValues == 0)
+            return;
+
+        // More than the buffer holds: only the last values are kept.
+        if (numValues >= maxSize)
+        {
+            std::copy(values + (numValues - maxSize), values + numValues, buffer.begin());
+            head = 0;
+            tail = 0;
+            currentSize = maxSize;
+            return;
+        }
 
         // Check if the buffer is full
         if (currentSize + numValues > maxSize)
@@ -42,12 +58,12 @@ public:
         unsigned int numTail = std::min(numValues, maxSize - tail);
 
         // Copy values to the tail of the buffer
-        std::copy(values.begin(), values.begin() + numTail, buffer.begin() + tail);
+        std::copy(values, values + numTail, buffer.begin() + tail);
 
         // If there are remaining values, copy them to the head of the buffer
         if (numValues > numTail)
         {
-            std::copy(values.begin() + numTail, values.end(), buffer.begin());
+            std::copy(values + numTail, values + numValues, buffer.begin());
         }
 
         tail = (tail + numValues) % maxSize;
@@ -56,6 +72,9 @@ public:
 
     std::vector<T> pop(unsigned int numValues)
     {
+        if (maxSize == 0)
+            return {};
+
         numValues = std::min(numValues, currentSize);
         std::vector<T> poppedValues(numValues);
 

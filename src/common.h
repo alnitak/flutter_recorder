@@ -43,16 +43,18 @@
 
 #include <stdint.h>
 
-typedef void (*dartSilenceChangedCallback_t)(bool *, float *);
+// The values are passed by value: Dart runs its callback later, on its own
+// thread, when a pointer to something of the audio thread is no longer good.
+typedef void (*dartSilenceChangedCallback_t)(bool isSilent, float energyDb);
 
 typedef void (*dartStreamDataCallback_t)(const unsigned char * data, const int dataLength);
 
 // To be used by `NativeCallable` since it will be called inside the audio thread,
 // these functions must return void.
-extern void (*dartSilenceChangedCallback)(bool *, float *);
+extern void (*dartSilenceChangedCallback)(bool isSilent, float energyDb);
 
 // Native functions can be called from any thread. It will eventually call `dartSilenceChangedCallback`.
-extern void (*nativeSilenceChangedCallback)(bool *, float *);
+extern void (*nativeSilenceChangedCallback)(bool isSilent, float energyDb);
 
 extern void (*dartStreamDataCallback)(const unsigned char * data, const int dataLength);
 

@@ -9,6 +9,7 @@
 #include "opus_encoder_pipeline.h"
 
 #include "filters/filters.h"
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -116,8 +117,9 @@ public:
   /// the number of bytes per sample
   int bytesPerSample;
 
-  /// true when native loopback to speaker is enabled in duplex mode
-  bool isLoopbackEnabled;
+  /// true when native loopback to speaker is enabled in duplex mode.
+  /// The audio thread reads it.
+  std::atomic<bool> isLoopbackEnabled;
 
   void setLoopback(bool enable);
   bool isLoopback() const;
@@ -127,6 +129,10 @@ public:
   CaptureErrors reinitDevice();
 
 private:
+  /// Makes the audio thread stop writing the recording, then closes the
+  /// writers.
+  void closeRecording();
+
   ma_context context;
   ma_device_info *pPlaybackInfos;
   ma_uint32 playbackCount;
@@ -142,8 +148,12 @@ private:
   int mAndroidInputPreset;
   int mIosInputPreset;
 
-  /// true when the capture device is initialized.
-  bool mInited;
+  /// true when the capture device is initialized. The audio thread reads it.
+  std::atomic<bool> mInited;
+
+  /// Set by reinitDevice(): the recording stays open while the device is
+  /// closed and opened again.
+  bool mKeepRecording;
 
   /// true when the capture owns an explicit miniaudio context.
   bool mUsesContext;

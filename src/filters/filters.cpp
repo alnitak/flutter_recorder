@@ -17,28 +17,33 @@ void Filters::setSampleRate(unsigned int samplerate)
     mSamplerate = samplerate;
     for (auto &fo : filters)
     {
+        // The new filter is made ready first, then it takes the place of the
+        // old one while the audio thread is not running the list.
+        std::unique_ptr<GenericFilter> replacement;
         switch (fo->type)
         {
         case autogain:
-            fo->filter = std::make_unique<AutoGain>(mSamplerate);
+            replacement = std::make_unique<AutoGain>(mSamplerate);
             break;
         case echoCancellation:
-            fo->filter = std::make_unique<EchoCancellation>(mSamplerate);
+            replacement = std::make_unique<EchoCancellation>(mSamplerate);
             break;
         default:
-            break;
+            continue;
         }
-        if (fo->filter)
+        auto it = mStoredParams.find(fo->type);
+        if (it != mStoredParams.end())
         {
-            auto it = mStoredParams.find(fo->type);
-            if (it != mStoredParams.end())
+            for (const auto &[attrId, val] : it->second)
             {
-                for (const auto &[attrId, val] : it->second)
-                {
-                    fo->filter->setParamValue(attrId, val);
-                }
+                replacement->setParamValue(attrId, val);
             }
         }
+        {
+            std::lock_guard<FastMutex> lock(mutex);
+            std::swap(fo->filter, replacement);
+        }
+        // The old filter is destroyed here, with the lock released.
     }
 }
 
@@ -110,8 +115,12 @@ CaptureErrors Filters::addFilter(RecorderFilterType filterType)
     }
 
     std::unique_ptr<FilterObject> nfo = std::make_unique<FilterObject>(filterType, std::move(newFilter));
-    /// In [filters] we add the new filter to the list. All these filters must be processed inside the callback.
-    filters.push_back(std::move(nfo));
+    /// In [filters] we add the new filter to the list. All these filters must be processed inside the callback,
+    /// which runs the list with the lock held.
+    {
+        std::lock_guard<FastMutex> lock(mutex);
+        filters.push_back(std::move(nfo));
+    }
 
     return CaptureErrors::captureNoError;
 }
@@ -122,10 +131,14 @@ CaptureErrors Filters::removeFilter(RecorderFilterType filterType)
     if (index < 0)
         return CaptureErrors::filterNotFound;
 
-    filters[index].get()->filter.reset();
-
-    /// remove the filter from the list
-    filters.erase(filters.begin() + index);
+    /// remove the filter from the list, while the audio thread is not
+    /// running it. It is destroyed after, with the lock released.
+    std::unique_ptr<FilterObject> removed;
+    {
+        std::lock_guard<FastMutex> lock(mutex);
+        removed = std::move(filters[index]);
+        filters.erase(filters.begin() + index);
+    }
 
     return CaptureErrors::captureNoError;
 }

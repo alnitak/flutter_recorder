@@ -55,15 +55,10 @@ class RecorderFfi extends RecorderImpl {
     }
   }
 
-  void _silenceChangedCallback(
-    ffi.Pointer<ffi.Bool> silence,
-    ffi.Pointer<ffi.Float> db,
-  ) {
-    _silenceCallback?.call(silence.value, db.value);
-    silenceChangedEventController.add((
-      isSilent: silence.value,
-      decibel: db.value,
-    ));
+  // The values come by value: this runs after the native call has returned.
+  void _silenceChangedCallback(bool isSilent, double energyDb) {
+    _silenceCallback?.call(isSilent, energyDb);
+    silenceChangedEventController.add((isSilent: isSilent, decibel: energyDb));
   }
 
   void _streamDataCallback(ffi.Pointer<ffi.UnsignedChar> data, int dataLength) {
@@ -518,8 +513,8 @@ class RecorderFfi extends RecorderImpl {
   }
 
   @override
-  void setFftSmoothing(double smooth) {
-    bindings.flutter_recorder_setFftSmoothing(smooth);
+  void setFftSmoothing(double smooth, double attack) {
+    bindings.flutter_recorder_setFftSmoothing(smooth, attack);
   }
 
   @override

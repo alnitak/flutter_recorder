@@ -203,6 +203,17 @@ build_flavor() {
             ../../../../src/filters/echo_cancellation.cpp
     )
 
+    # What the Dart bindings read from the module object. Asyncify exists only
+    # in a build linked with ASYNCIFY.
+    # No EXPORT_ALL: it also puts the HEAP views on the module, with code that
+    # reads the memory while the module loads. A pthread worker and the
+    # AudioWorklet get the memory later, so there the module fails to load
+    # with "Cannot read properties of undefined (reading 'buffer')".
+    local runtime_methods="'ccall','cwrap','setValue','getValue','UTF8ToString','HEAPF32','HEAPU8'"
+    if [[ " ${extra_flags[*]} " == *" ASYNCIFY=1 "* ]]; then
+        runtime_methods+=",'Asyncify'"
+    fi
+
     echo -e "${BOLD_WHITE_ON_GREEN}Linking WebAssembly module ${output_name}...${RESET}"
     em++ -O2 \
         "${extra_flags[@]}" \
@@ -215,9 +226,8 @@ build_flavor() {
         -s MODULARIZE=1 -s EXPORT_NAME="'RecorderModule'" \
         -msimd128 -msse3 \
         -std=c++17 \
-        -s "EXPORTED_RUNTIME_METHODS=['ccall','cwrap','setValue','getValue','UTF8ToString','HEAPF32','HEAPU8']" \
+        -s "EXPORTED_RUNTIME_METHODS=[${runtime_methods}]" \
         -s "EXPORTED_FUNCTIONS=['_free', '_malloc', '_memcpy', '_memset']" \
-        -s EXPORT_ALL=1 \
         -s NO_EXIT_RUNTIME=1 \
         -s STACK_SIZE=4194304 \
         -s ALLOW_TABLE_GROWTH=1 \
@@ -234,11 +244,16 @@ if [ "${SKIP_ST:-0}" != "1" ]; then
 fi
 
 # MT flavor (multi-threaded, AudioWorklet + pthread + SharedArrayBuffer)
+# MALLOC=emmalloc: the AudioWorklet thread cannot wait on a futex, and a lock
+# that has to wait there aborts the module. The lock of the default dlmalloc
+# waits when another thread is allocating or freeing; the one of emmalloc
+# spins. The audio thread allocates when it streams or records.
 if [ "${SKIP_MT:-0}" != "1" ]; then
     echo -e "${BOLD_WHITE_ON_GREEN}Building multi-threaded flavor (libflutter_recorder_plugin_mt)${RESET}"
     build_flavor "libflutter_recorder_plugin_mt" \
         -pthread \
         -DMA_ENABLE_AUDIO_WORKLETS \
+        -s MALLOC=emmalloc \
         -s SHARED_MEMORY=1 \
         -s PTHREAD_POOL_SIZE=8 \
         -s ALLOW_BLOCKING_ON_MAIN_THREAD=1 \

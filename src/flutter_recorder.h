@@ -106,7 +106,15 @@ extern "C"
 
     FFI_PLUGIN_EXPORT int flutter_recorder_isVisualizationEnabled();
 
-    FFI_PLUGIN_EXPORT void flutter_recorder_setFftSmoothing(float smooth);
+    /// Smooths the FFT data over time, for a less shaky visualization: each
+    /// new magnitude is `factor * old + (1 - factor) * new`.
+    ///
+    /// [smooth] is the factor for a bin that falls (the decay), [attack] the
+    /// factor for a bin that rises. Both are clamped to the [0.0 ~ 1.0] range.
+    /// 0 = no smooth
+    /// 1 = full smooth
+    /// The call changes nothing if either is NaN or infinite.
+    FFI_PLUGIN_EXPORT void flutter_recorder_setFftSmoothing(float smooth, float attack);
 
     FFI_PLUGIN_EXPORT void flutter_recorder_setFftDecibelRange(float minDecibels, float maxDecibels);
 

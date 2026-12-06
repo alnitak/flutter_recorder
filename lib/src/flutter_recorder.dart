@@ -282,6 +282,12 @@ interface class Recorder {
 
     await _recorder.impl.setDartEventCallbacks();
 
+    // The native analyzer outlives this object across a hot restart, and
+    // would keep the smoothing and the decibel range set before it: give it
+    // the ones the getters read.
+    _recorder.impl.setFftSmoothing(_fftSmoothing, _fftAttack);
+    _recorder.impl.setFftDecibelRange(_minDecibels, _maxDecibels);
+
     _recorderFormat = format;
     _isInitialized = true;
   }
@@ -369,8 +375,14 @@ interface class Recorder {
   /// This is mandatory on all platforms but on the Web.
   /// [format] selects the output format. The default is WAV. When Opus is
   /// selected the file is written as Ogg Opus.
-  /// NOTE: when running on the  Web, [completeFilePath] is ignored:
-  /// when stopping the recording the browser will ask to save the file.
+  /// NOTE: when running on the Web, [completeFilePath] is only the name
+  /// suggested for the file: when stopping the recording the browser asks
+  /// where to save it. The file is downloaded instead where the browser has
+  /// no save dialog, or refuses to open it, as it does when [stopRecording]
+  /// is not called from a click or a key press.
+  ///
+  /// A recording that is still running is stopped first, as [stopRecording]
+  /// does, and its file is closed.
   ///
   /// Throws [RecorderNotInitializedException].
   /// Throws [RecorderCaptureNotStartededException].
@@ -412,23 +424,70 @@ interface class Recorder {
     _recorder.impl.stopRecording();
   }
 
-  /// Smooth FFT data.
+  /// Smooths the FFT data over time, for a less shaky visualization.
   ///
-  /// When new data is read and the values are decreasing, the new value will be
-  /// decreased with an amplitude between the old and the new value.
-  /// This will resul on a less shaky visualization.
-  /// [smooth] must be in the [0.0 ~ 1.0] range.
-  /// 0 = no smooth, values istantly get their new value.
-  /// 1 = values don't get down when they reach their max value.
-  /// the new value is calculated with:
-  /// newFreq = smooth * oldFreq + (1 - smooth) * newFreq
-  void setFftSmoothing(double smooth) {
+  /// With each analyzed window, the magnitude of a bin becomes
+  /// `factor * old + (1 - factor) * new`. The factor is [smooth] for a bin
+  /// that falls (the decay) and [attack] for a bin that rises. Both are in
+  /// the 0.0 ~ 1.0 range, and a value outside it is clamped:
+  /// - 0 = no smoothing: the bin follows the new magnitude at once
+  /// - 1 = full smoothing: the bin does not move
+  ///
+  /// Before any call the bins fall with a factor of 0.8 and rise at once,
+  /// so a sound shows as soon as it is captured and sinks back. Every call
+  /// sets both factors: leaving [attack] out sets it to 0.
+  ///
+  /// ```dart
+  /// Recorder.instance.setFftSmoothing(0.9);              // slower fall
+  /// Recorder.instance.setFftSmoothing(0.8, attack: 0.5); // softer rise too
+  /// Recorder.instance.setFftSmoothing(0);                // raw data
+  /// ```
+  ///
+  /// With [attack] equal to [smooth] this is the smoothing of the Web Audio
+  /// API `AnalyserNode` (`smoothingTimeConstant`). The magnitudes are
+  /// smoothed before they are converted to decibels.
+  ///
+  /// [fftSmoothing] and [fftAttack] read the factors back.
+  ///
+  /// A call with a NaN or infinite value changes nothing, and so does a call
+  /// made while the recorder is not initialized.
+  void setFftSmoothing(double smooth, {double attack = 0.0}) {
     if (!_isInitialized) {
       _log.warning(() => 'setFftSmoothing: recorder is not initialized.');
       return;
     }
-    _recorder.impl.setFftSmoothing(smooth);
+    _recorder.impl.setFftSmoothing(smooth, attack);
+    // What the analyzer does with them: it ignores the call if either is not
+    // finite, and clamps both.
+    if (smooth.isFinite && attack.isFinite) {
+      _fftSmoothing = smooth.clamp(0.0, 1.0);
+      _fftAttack = attack.clamp(0.0, 1.0);
+    }
   }
+
+  double _fftSmoothing = 0.8;
+  double _fftAttack = 0;
+
+  /// The FFT smoothing factor for a bin that falls (the decay), from 0.0 to
+  /// 1.0: the `smooth` last given to [setFftSmoothing], clamped, or 0.8
+  /// before any call.
+  ///
+  /// With [fftAttack] it lets code that changes the smoothing for a while
+  /// put it back as it was:
+  ///
+  /// ```dart
+  /// final smooth = Recorder.instance.fftSmoothing;
+  /// final attack = Recorder.instance.fftAttack;
+  /// Recorder.instance.setFftSmoothing(0);
+  /// // ...
+  /// Recorder.instance.setFftSmoothing(smooth, attack: attack);
+  /// ```
+  double get fftSmoothing => _fftSmoothing;
+
+  /// The FFT smoothing factor for a bin that rises, from 0.0 to 1.0: the
+  /// `attack` of the last call to [setFftSmoothing], clamped, or 0.0 before
+  /// any call.
+  double get fftAttack => _fftAttack;
 
   double _minDecibels = -100;
   double _maxDecibels = -30;
@@ -449,11 +508,22 @@ interface class Recorder {
   ///
   /// [minDecibels] default is -100.0 dB.
   /// [maxDecibels] default is -30.0 dB.
+  ///
+  /// Throws [ArgumentError] if [minDecibels] or [maxDecibels] is NaN or
+  /// infinite.
   /// Throws [ArgumentError] if [minDecibels] >= [maxDecibels].
   void setFftDecibelRange(double minDecibels, double maxDecibels) {
     if (!_isInitialized) {
       _log.warning(() => 'setFftDecibelRange: recorder is not initialized.');
       return;
+    }
+    // An infinite range would turn every bin into NaN, and a NaN would be
+    // read back by the getters while the analyzer keeps the old range.
+    if (!minDecibels.isFinite) {
+      throw ArgumentError.value(minDecibels, 'minDecibels', 'must be finite');
+    }
+    if (!maxDecibels.isFinite) {
+      throw ArgumentError.value(maxDecibels, 'maxDecibels', 'must be finite');
     }
     if (minDecibels >= maxDecibels) {
       throw ArgumentError(

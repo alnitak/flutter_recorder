@@ -8,6 +8,7 @@
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
+#include "web_save.h"
 #include <emscripten.h>
 #endif
 
@@ -31,6 +32,9 @@ namespace WriteAudio
 #ifndef __EMSCRIPTEN__
         CaptureErrors init(const char *path, ma_device_config deviceConfig)
         {
+            // A file that is still open is closed first: opened again, its
+            // encoder would leave it open and with no length in its header.
+            close();
             ma_encoder_config config = ma_encoder_config_init(
                 ma_encoding_format_wav,
                 deviceConfig.capture.format,
@@ -50,6 +54,8 @@ namespace WriteAudio
 
         CaptureErrors write(void *pFramesIn, ma_uint64 frameCount)
         {
+            if (!isRecording)
+                return captureNotInited;
             ma_uint64 framesWritten;
             ma_result result = ma_encoder_write_pcm_frames(&encoder, pFramesIn, frameCount, &framesWritten);
             if (result != MA_SUCCESS)
@@ -74,6 +80,8 @@ namespace WriteAudio
         // Implementation for the web platform.
         CaptureErrors init(const char *path, ma_device_config deviceConfig)
         {
+            // A recording that was not closed is saved first.
+            close();
             mFileName = (path && strlen(path) > 0) ? path : "output.wav";
             mChannels = deviceConfig.capture.channels;
             mSampleRate = deviceConfig.sampleRate;
@@ -131,27 +139,8 @@ namespace WriteAudio
 
             wavFile.insert(wavFile.end(), mData.begin(), mData.end());
 
-            EM_ASM({
-                const data = new Uint8Array(HEAPU8.subarray($0, $0 + $1));
-                const blob = new Blob([data], { type: 'audio/wav' });
-                const name = UTF8ToString($2) || 'output.wav';
-                if (window.showSaveFilePicker) {
-                    window.showSaveFilePicker({
-                        suggestedName: name,
-                        types: [{ description: 'Audio WAV file', accept: { 'audio/wav': ['.wav'] } }],
-                    }).then(handle => handle.createWritable())
-                      .then(writable => writable.write(blob))
-                      .then(() => writable.close())
-                      .catch(err => console.error('Error saving WAV file:', err));
-                } else {
-                    const url = URL.createObjectURL(blob);
-                    const link = document.createElement('a');
-                    link.href = url;
-                    link.download = name;
-                    link.click();
-                    URL.revokeObjectURL(url);
-                }
-            }, wavFile.data(), wavFile.size(), mFileName.c_str());
+            saveFileFromBrowser(wavFile.data(), wavFile.size(), mFileName.c_str(),
+                                "audio/wav", "Audio WAV file", ".wav");
 
             mData.clear();
             isRecording = false;

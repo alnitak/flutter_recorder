@@ -199,8 +199,16 @@ external int flutter_recorder_setVisualizationEnabled(
 @ffi.Native<ffi.Int Function()>()
 external int flutter_recorder_isVisualizationEnabled();
 
-@ffi.Native<ffi.Void Function(ffi.Float)>()
-external void flutter_recorder_setFftSmoothing(double smooth);
+/// Smooths the FFT data over time, for a less shaky visualization: each
+/// new magnitude is `factor * old + (1 - factor) * new`.
+///
+/// [smooth] is the factor for a bin that falls (the decay), [attack] the
+/// factor for a bin that rises. Both are clamped to the [0.0 ~ 1.0] range.
+/// 0 = no smooth
+/// 1 = full smooth
+/// The call changes nothing if either is NaN or infinite.
+@ffi.Native<ffi.Void Function(ffi.Float, ffi.Float)>()
+external void flutter_recorder_setFftSmoothing(double smooth, double attack);
 
 @ffi.Native<ffi.Void Function(ffi.Float, ffi.Float)>()
 external void flutter_recorder_setFftDecibelRange(
@@ -268,9 +276,12 @@ external void flutter_recorder_feedPlaybackData(
 );
 
 typedef dartSilenceChangedCallback_tFunction =
-    ffi.Void Function(ffi.Pointer<ffi.Bool>, ffi.Pointer<ffi.Float>);
+    ffi.Void Function(ffi.Bool isSilent, ffi.Float energyDb);
 typedef DartdartSilenceChangedCallback_tFunction =
-    void Function(ffi.Pointer<ffi.Bool>, ffi.Pointer<ffi.Float>);
+    void Function(bool isSilent, double energyDb);
+
+/// The values are passed by value: Dart runs its callback later, on its own
+/// thread, when a pointer to something of the audio thread is no longer good.
 typedef dartSilenceChangedCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartSilenceChangedCallback_tFunction>>;
 typedef dartStreamDataCallback_tFunction =

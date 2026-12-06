@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:web/web.dart' as web;
 
@@ -61,8 +62,8 @@ external set buildFlavor(JSString flavor);
 // ignore: avoid_positional_boolean_parameters
 external set flutterRecorderHasAsyncify(bool hasAsyncify);
 
-@JS('RecorderModule.Asyncify')
-external JSObject? get moduleAsyncify;
+@JS('Object.getOwnPropertyDescriptor')
+external JSObject? _getOwnPropertyDescriptor(JSObject object, JSString name);
 
 @JS('globalThis.crossOriginIsolated')
 external bool? get isCrossOriginIsolated;
@@ -88,20 +89,21 @@ Future<void> _loadScript(String src) {
   return completer.future;
 }
 
-/// Whether the loaded module was built with ASYNCIFY. Reading
-/// `Module.Asyncify` on a non-ASYNCIFY build throws (Emscripten guards
-/// unexported runtime methods), so sniff with a try/catch.
-bool _sniffAsyncify() {
-  try {
-    return moduleAsyncify != null;
-  } on Object {
-    return false;
-  }
+/// Whether [module], the instantiated module, was built with ASYNCIFY: only
+/// such a build has `Asyncify` on the module object.
+///
+/// The property is looked up and not read. For a name that is not exported,
+/// a build with assertions can leave a getter that aborts the module when it
+/// is read.
+bool _hasAsyncify(JSObject module) {
+  final descriptor = _getOwnPropertyDescriptor(module, 'Asyncify'.toJS);
+  return descriptor?.getProperty<JSAny?>('value'.toJS) != null;
 }
 
 Future<void> initializeModule() async {
   try {
-    if (moduleFactory == null) {
+    final manual = moduleFactory != null;
+    if (!manual) {
       // No glue script loaded by the page: choose the best flavor supported
       // by this browsing context and load it dynamically.
       final useMt =
@@ -124,8 +126,8 @@ Future<void> initializeModule() async {
       }
     } else {
       // The page loaded a glue script explicitly (old-style index.html).
+      // Which build it is can be told only from the module, once it is built.
       buildFlavor = 'manual'.toJS;
-      flutterRecorderHasAsyncify = _sniffAsyncify();
       const msg = 'flutter_recorder: loading manual WASM build';
       print(msg);
       web.console.log(msg.toJS);
@@ -148,7 +150,9 @@ Future<void> initializeModule() async {
     if (module == null) {
       throw Exception('Module initialization failed: Module is null');
     }
-    globalModule = module as JSObject; // Make it globally accessible
+    final built = module as JSObject;
+    if (manual) flutterRecorderHasAsyncify = _hasAsyncify(built);
+    globalModule = built; // Make it globally accessible
     const readyMsg =
         'flutter_recorder: RecorderModule initialized and set globally.';
     print(readyMsg);

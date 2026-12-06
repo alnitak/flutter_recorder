@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data' show Float32List, Uint8List;
@@ -474,11 +475,16 @@ class RecorderWeb extends RecorderImpl {
 
   @override
   void startRecording(String path, {required RecordingFormat format}) {
-    final pathPtr = wasmMalloc(path.length);
-    for (var i = 0; i < path.length; i++) {
-      wasmSetValue(pathPtr + i, path.codeUnits[i], 'i8');
+    // A C string: UTF-8 with a zero at the end. The module copies it, so it
+    // is freed as soon as the call returns.
+    final bytes = utf8.encode(path);
+    final pathPtr = wasmMalloc(bytes.length + 1);
+    for (var i = 0; i < bytes.length; i++) {
+      wasmSetValue(pathPtr + i, bytes[i], 'i8');
     }
+    wasmSetValue(pathPtr + bytes.length, 0, 'i8');
     final error = wasmStartRecording(pathPtr, format.value);
+    wasmFree(pathPtr);
     if (CaptureErrors.fromValue(error) != CaptureErrors.captureNoError) {
       throw RecorderCppException.fromRecorderError(
         CaptureErrors.fromValue(error),
@@ -497,8 +503,8 @@ class RecorderWeb extends RecorderImpl {
   }
 
   @override
-  void setFftSmoothing(double smooth) {
-    wasmSetFftSmoothing(smooth);
+  void setFftSmoothing(double smooth, double attack) {
+    wasmSetFftSmoothing(smooth, attack);
   }
 
   @override

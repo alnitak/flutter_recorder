@@ -49,11 +49,20 @@ class Analyzer {
   /// True if visualization is currently active.
   bool isVisualizationEnabled() const;
 
-  /// Set FFT smoothing factor [0.0, 1.0].
-  void setSmoothing(float smooth);
+  /// Set the FFT smoothing, each factor in [0.0, 1.0]: [decay] for a bin
+  /// that falls, [attack] for a bin that rises. 0 follows the new magnitude
+  /// at once, 1 never moves. With [attack] equal to [decay] this is the
+  /// smoothing of the W3C Web Audio API AnalyserNode.
+  ///
+  /// A value outside the range is clamped. If either is NaN or infinite the
+  /// call changes nothing.
+  void setSmoothing(float decay, float attack = 0.0f);
 
   /// Set FFT decibel range [minDecibels, maxDecibels] for magnitude normalization.
   /// Conforms to W3C Web Audio API (default: minDecibels = -100.0f, maxDecibels = -30.0f).
+  ///
+  /// The call changes nothing if either is NaN or infinite, or if
+  /// [minDecibels] is not below [maxDecibels].
   void setMinMaxDecibels(float minDecibels, float maxDecibels);
 
   /// Set the Dart notification callback.
@@ -65,16 +74,30 @@ class Analyzer {
   /// Called from the audio thread for each captured block.
   void onAudioData(const float *data, unsigned int frames, int channels);
 
-  /// Web only: try to claim dispatch ownership if no message is in flight.
+  /// Web only: claim the dispatch before a window is analyzed and sent to the
+  /// main thread. While it is claimed nothing new is analyzed, so the window
+  /// that was sent stays untouched until the main thread has read it.
   bool tryBeginDispatch() {
     bool expected = false;
     return m_dispatchInFlight.compare_exchange_strong(
         expected, true, std::memory_order_acq_rel);
   }
 
-  /// Web only: clear in-flight dispatch flag once delivered to main thread.
-  void clearDispatchInFlight() {
-    m_dispatchInFlight.store(false, std::memory_order_release);
+  /// Web only, on the main thread: whether the window sent by the run
+  /// [serial] can still be read. False when the visualization has since been
+  /// disabled or enabled again, and the buffers of that run freed with it.
+  bool isRun(uint32_t serial) const {
+    return m_running.load(std::memory_order_acquire) &&
+           m_serial.load(std::memory_order_relaxed) == serial;
+  }
+
+  /// Web only, on the main thread: release the dispatch claimed by the run
+  /// [serial], once its window has been delivered. A run that is over
+  /// releases nothing: the claim may by now be the one of the next run.
+  void finishDispatch(uint32_t serial) {
+    if (isRun(serial)) {
+      m_dispatchInFlight.store(false, std::memory_order_release);
+    }
   }
 
   int windowSize() const { return m_windowSize; }
@@ -90,7 +113,10 @@ class Analyzer {
 
   std::atomic<bool> m_running{false};
   std::atomic<bool> m_shouldStop{false};
+  // Web: see tryBeginDispatch().
   std::atomic<bool> m_dispatchInFlight{false};
+  // Web: changes every time the visualization is enabled, see isRun().
+  std::atomic<uint32_t> m_serial{0};
   std::atomic<int> m_inFlightAudioCallbacks{0};
 
   int m_windowSize{256};
@@ -98,7 +124,9 @@ class Analyzer {
   int m_channelSelection{VISUALIZATION_CHANNEL_MERGED};
   int m_captureChannels{1};
   int m_activeChannels{1};
-  std::atomic<float> m_fftSmoothing{0.8f};
+  // The smoothing of a bin that falls, and of a bin that rises.
+  std::atomic<float> m_fftDecay{0.8f};
+  std::atomic<float> m_fftAttack{0.0f};
   std::atomic<float> m_minDecibels{-100.0f};
   std::atomic<float> m_maxDecibels{-30.0f};
 
@@ -110,7 +138,6 @@ class Analyzer {
   bool m_hasChannelConverter{false};
   ma_channel_converter m_channelConverter;
   std::vector<float> m_scratchConverted;
-  std::vector<float> m_scratchExtract;
 
   // SPSC Lock-free Ring Buffer per channel
   std::vector<float> m_ringBuffer[kMaxChannels];

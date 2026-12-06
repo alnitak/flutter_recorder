@@ -175,7 +175,7 @@ external void wasmSetPauseRecording(bool pause);
 external void wasmStopRecording();
 
 @JS('RecorderModule._flutter_recorder_setFftSmoothing')
-external void wasmSetFftSmoothing(double smooth);
+external void wasmSetFftSmoothing(double smooth, double attack);
 
 @JS('RecorderModule._flutter_recorder_setFftDecibelRange')
 external void wasmSetFftDecibelRange(double minDecibels, double maxDecibels);

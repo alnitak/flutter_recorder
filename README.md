@@ -330,8 +330,10 @@ Recorder.instance.setVisualizationEnabled(
   channel: VisualizationChannel.merged, // merged (mono downmix), all, or channel index
 );
 
-// Optional: Configure FFT smoothing (0.0 to 1.0)
+// Optional: Configure FFT smoothing (0.0 to 1.0): how slowly the bins fall
+// and, with `attack`, how slowly they rise (at once when it is left out)
 Recorder.instance.setFftSmoothing(0.6);
+Recorder.instance.setFftSmoothing(0.6, attack: 0.3);
 
 // Get current volume level in dB [-100, 0]:
 double volume = Recorder.instance.getVolumeDb();

@@ -1,3 +1,25 @@
+## 2.0.9 (unreleased)
+- **FFT smoothing**: `setFftSmoothing(smooth, attack: ...)` smooths rising and falling bins with separate factors. New `fftSmoothing` and `fftAttack` getters.
+- **Behaviour change**: `setFftSmoothing(smooth)` and the default now smooth falling bins only; a rising bin is followed at once. Pass `attack` equal to `smooth` for the previous look.
+- **Behaviour change**: the first silence is reported after `setSilenceDuration`, like every other one, instead of at once.
+- fix: crashes when starting, pausing or stopping a recording or the streaming, or adding or removing a filter, while capturing.
+- fix: crash of an Opus recording with silence detection and `setSecondsOfAudioToWriteBefore`.
+- fix: Opus recordings lost their first 80 ms when played, and ffmpeg reported invalid data in them.
+- fix: `startRecording` called while recording left the first WAV file unfinished, or lost it on the web. The running recording is now stopped first.
+- fix: `setLoopback` no longer ends a recording in progress.
+- fix: the audio kept by `setSecondsOfAudioToWriteBefore` was incomplete with more than one channel and was written while the recording was paused. A very short duration could crash.
+- fix: wrong decibel value in silence events on the native platforms.
+- fix: a "not silent" event is no longer sent when no silence was reported before it.
+- fix: a change of the system clock no longer affects the silence detection.
+- fix: `setSilenceThresholdDb`, `setSilenceDuration` and `setSecondsOfAudioToWriteBefore` were ignored when called before `init()`.
+- fix: with more than one channel, the silence detection and `getVolumeDb` used only part of the audio.
+- fix: NaN and infinite values no longer break the FFT data. `setFftSmoothing` ignores them and `setFftDecibelRange` throws `ArgumentError`.
+- fix web: a recording saved with the browser's save dialog was empty, and its file name could be wrong.
+- fix web: a recording is downloaded when the save dialog cannot open or the writing fails. It was lost.
+- fix web: the multi-threaded build failed to load in its workers, and could abort while streaming or recording.
+- fix web: `init()` returned before the device was ready on a page that loads the multi-threaded script itself.
+- fix android: NaN and infinite values could get through the autogain filter and the FFT smoothing.
+
 ## 2.0.8
 - fix android: suppress -Wvla warning on Android
 - Added the option to link the Ogg, Opus and SpeexDSP libraries installed in the build environment instead of the bundled prebuilt ones, on Linux, macOS and Windows. Enable it per platform with `linux_use_system_xiph`, `macos_use_system_xiph` or `windows_use_system_xiph` under `hooks.user_defines.flutter_recorder` in the app's `pubspec.yaml`. See the README for details #71. Thanks to @realdev-fr #70

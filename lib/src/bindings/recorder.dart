@@ -213,16 +213,10 @@ abstract class RecorderImpl {
 
   /// Smooth FFT data.
   ///
-  /// When new data is read and the values are decreasing, the new value will be
-  /// decreased with an amplitude between the old and the new value.
-  /// This will resul on a less shaky visualization.
-  /// [smooth] must be in the [0.0 ~ 1.0] range.
-  /// 0 = no smooth, values istantly get their new value.
-  /// 1 = values don't get down when they reach their max value.
-  /// the new value is calculated with:
-  /// newFreq = smooth * oldFreq + (1 - smooth) * newFreq
+  /// [smooth] is the factor for a bin that falls and [attack] the factor
+  /// for a bin that rises, both in the [0.0 ~ 1.0] range.
   @mustBeOverridden
-  void setFftSmoothing(double smooth);
+  void setFftSmoothing(double smooth, double attack);
 
   /// Sets the decibel range for FFT magnitude normalization.
   @mustBeOverridden
