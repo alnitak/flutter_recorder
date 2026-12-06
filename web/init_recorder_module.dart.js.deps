@@ -203,6 +203,7 @@ org-dartlang-sdk:///lib/_http/http_testing.dart
 org-dartlang-sdk:///lib/_http/overrides.dart
 org-dartlang-sdk:///lib/_http/websocket.dart
 org-dartlang-sdk:///lib/_http/websocket_impl.dart
+org-dartlang-sdk:///lib/_http/websocket_profiler.dart
 org-dartlang-sdk:///lib/_internal/js_runtime/lib/annotations.dart
 org-dartlang-sdk:///lib/_internal/js_runtime/lib/async_patch.dart
 org-dartlang-sdk:///lib/_internal/js_runtime/lib/bigint_patch.dart
@@ -359,7 +360,9 @@ org-dartlang-sdk:///lib/internal/internal.dart
 org-dartlang-sdk:///lib/internal/iterable.dart
 org-dartlang-sdk:///lib/internal/linked_list.dart
 org-dartlang-sdk:///lib/internal/list.dart
+org-dartlang-sdk:///lib/internal/lowering.dart
 org-dartlang-sdk:///lib/internal/patch.dart
+org-dartlang-sdk:///lib/internal/print.dart
 org-dartlang-sdk:///lib/internal/sort.dart
 org-dartlang-sdk:///lib/internal/symbol.dart
 org-dartlang-sdk:///lib/io/common.dart

@@ -177,11 +177,11 @@ FFI_PLUGIN_EXPORT void flutter_recorder_sendNotificationToWorker(const char *mes
 }
 #endif
 
-void silenceChangedCallback(bool *isSilent, float *energyDb)
+void silenceChangedCallback(bool isSilent, float energyDb)
 {
 #ifdef __EMSCRIPTEN__
     // Calling JavaScript from C/C++
-    flutter_recorder_sendSilenceEventToWorker("silenceChangedCallback", *isSilent, *energyDb);
+    flutter_recorder_sendSilenceEventToWorker("silenceChangedCallback", isSilent, energyDb);
 #endif
     dart_callbacks::InvocationPass pass;
     if (pass.isLive(g_eventCallbackGeneration) && dartSilenceChangedCallback != nullptr)
@@ -496,24 +496,20 @@ FFI_PLUGIN_EXPORT void flutter_recorder_setSilenceDetection(bool enable)
     capture.setSilenceDetection(enable);
 }
 
+// The options of the silence detection are kept by the capture, also when
+// they are set before init(): a value set there used to be dropped.
 FFI_PLUGIN_EXPORT void flutter_recorder_setSilenceThresholdDb(float silenceThresholdDb)
 {
-    if (!capture.isInited())
-        return;
     capture.setSilenceThresholdDb(silenceThresholdDb);
 }
 
 FFI_PLUGIN_EXPORT void flutter_recorder_setSilenceDuration(float silenceDuration)
 {
-    if (!capture.isInited())
-        return;
     capture.setSilenceDuration(silenceDuration);
 }
 
 FFI_PLUGIN_EXPORT void flutter_recorder_setSecondsOfAudioToWriteBefore(float secondsOfAudioToWriteBefore)
 {
-    if (!capture.isInited())
-        return;
     capture.setSecondsOfAudioToWriteBefore(secondsOfAudioToWriteBefore);
 }
 
@@ -564,9 +560,9 @@ FFI_PLUGIN_EXPORT int flutter_recorder_isVisualizationEnabled()
     return Analyzer::instance().isVisualizationEnabled() ? 1 : 0;
 }
 
-FFI_PLUGIN_EXPORT void flutter_recorder_setFftSmoothing(float smooth)
+FFI_PLUGIN_EXPORT void flutter_recorder_setFftSmoothing(float smooth, float attack)
 {
-    Analyzer::instance().setSmoothing(smooth);
+    Analyzer::instance().setSmoothing(smooth, attack);
 }
 
 FFI_PLUGIN_EXPORT void flutter_recorder_setFftDecibelRange(float minDecibels, float maxDecibels)
@@ -612,11 +608,10 @@ FFI_PLUGIN_EXPORT void flutter_recorder_getFilterParamNames(enum RecorderFilterT
 {
     std::vector<std::string> pNames = mFilters.get()->getFilterParamNames(filterType);
     *paramsCount = static_cast<int>(pNames.size());
-    *names = (char *)malloc(sizeof(char *) * *paramsCount);
+    // The caller gives the array and frees each name.
     for (int i = 0; i < *paramsCount; i++)
     {
         names[i] = strdup(pNames[i].c_str());
-        printf("C  i: %d  names[i]: %s  names[i]: %p\n", i, names[i], names[i]);
     }
 }
 

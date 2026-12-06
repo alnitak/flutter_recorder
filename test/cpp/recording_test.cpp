@@ -1,0 +1,820 @@
+// Standalone native tests for the recording (src/capture.cpp and the writers).
+// The test plays the audio thread: it calls data_callback() with a known
+// signal, as the device does, then reads the file back.
+//
+// Cases (pass the output directory, then one name to run only that one):
+//
+//   wav      a WAV recording with silence detection holds, sample by sample,
+//            the audio up to the silence, the last seconds of the silence,
+//            and the audio from the sound on: with 1 and 2 channels, and
+//            with more, less and nothing to keep than a callback carries;
+//   opus     the same recording as Ogg Opus is as long, and its file is one
+//            a player takes: each header on a page of its own, no empty
+//            packet, a last page that ends the stream;
+//   start    an Opus file plays from its first frame: a tone starts in what
+//            is decoded where it starts in what was recorded, at 48 kHz and
+//            resampled, and a file shorter than a packet has its length;
+//   open     an Opus recording that cannot start leaves no file, and the
+//            writer starts the next one;
+//   pause    nothing is kept or written while the recording is paused;
+//   restart  a recording started while another one is running closes the
+//            first file, whole, and one that does not start leaves none
+//            running;
+//   device   a recording goes on when the device is opened again, as
+//            setLoopback() does;
+//   silence  the first silence is reported after silenceDuration, as every
+//            other one, at the start and after a sound; that time is the
+//            audio the device gives, not the one of a clock; a level that
+//            comes back sooner is reported in no way, and a silence that
+//            was reported always ends;
+//   level    with 2 channels the level is that of the whole callback.
+//
+// No audio hardware: miniaudio is built with its null backend alone, which
+// gives Capture::init() a device that is never started.
+//
+// Build and run from the flutter_recorder repository root, on macOS, with:
+//
+//   D="-DMA_ENABLE_ONLY_SPECIFIC_BACKENDS -DMA_ENABLE_NULL"
+//   I="-Isrc -Isrc/pffft -Imacos/include"
+//   cc -std=gnu99 -O1 -c -Isrc/pffft src/pffft/pffft.c -o /tmp/pffft.o
+//   c++ -std=c++17 -O1 -g -pthread $D $I test/cpp/recording_test.cpp \
+//       src/capture.cpp src/analyzer.cpp src/opus_ogg_writer.cpp \
+//       src/opus_encoder_pipeline.cpp src/filters/filters.cpp \
+//       src/filters/autogain.cpp src/filters/echo_cancellation.cpp \
+//       /tmp/pffft.o -Lmacos/libs -lfr_ogg -lfr_opus -lfr_speexdsp \
+//       -o /tmp/recording_test && /tmp/recording_test /tmp [case]
+//
+// test/recording_test.dart does it, with the sanitizers.
+
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+
+#include "capture.h"
+#include "opus_ogg_writer.h"
+
+#include <opus/opus.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+// What src/flutter_recorder.cpp defines for the plugin.
+dartSilenceChangedCallback_t nativeSilenceChangedCallback = nullptr;
+dartStreamDataCallback_t nativeStreamDataCallback = nullptr;
+void (*nativeDeviceNotificationCallback)(int) = nullptr;
+#ifdef __APPLE__
+extern "C" int setIosAudioSessionPreset(int) { return 0; }
+#endif
+
+void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
+                   ma_uint32 frameCount);
+
+static int gChecks = 0;
+static int gFailures = 0;
+
+#define CHECK(condition, ...)                                 \
+    do                                                        \
+    {                                                         \
+        gChecks++;                                            \
+        if (!(condition))                                     \
+        {                                                     \
+            gFailures++;                                      \
+            std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); \
+            std::printf(__VA_ARGS__);                         \
+            std::printf("\n");                                \
+        }                                                     \
+    } while (0)
+
+static const int kRate = 48000;
+static const int kFrames = 480; // of one callback: 10 ms
+static const float kThresholdDb = -30.0f;
+
+static std::string gDirectory;
+static Filters gFilters(kRate);
+static Capture gCapture;
+static ma_device gDevice;
+
+struct SilenceEvent
+{
+    long callback;
+    bool silent;
+    float db;
+};
+static std::vector<SilenceEvent> gEvents;
+static long gCallback = 0;
+
+static void onSilence(bool isSilent, float energyDb)
+{
+    gEvents.push_back({gCallback, isSilent, energyDb});
+}
+
+// A capture with [channels] channels, no recording and no silence detection,
+// and a level of silence: the level is a mean over the last callbacks.
+static bool openCapture(int channels)
+{
+    if (gCapture.init(&gFilters, -1, PCMFormat::pcm_f32, kRate, channels, 0, 0) != captureNoError)
+    {
+        CHECK(false, "the capture did not open on the null device");
+        return false;
+    }
+    gDevice.pUserData = &gCapture;
+    nativeSilenceChangedCallback = onSilence;
+    gCapture.setSilenceDetection(false);
+    std::vector<float> silence((size_t)kFrames * channels, 0.0f);
+    for (int i = 0; i < 8; i++)
+        data_callback(&gDevice, nullptr, silence.data(), kFrames);
+    gEvents.clear();
+    gCallback = 0;
+    return true;
+}
+
+static std::vector<uint8_t> readFile(const std::string &path)
+{
+    std::vector<uint8_t> bytes;
+    FILE *file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr)
+        return bytes;
+    uint8_t chunk[65536];
+    size_t n;
+    while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0)
+        bytes.insert(bytes.end(), chunk, chunk + n);
+    std::fclose(file);
+    return bytes;
+}
+
+// The samples of the "data" chunk of a WAV file of 32 bit floats.
+static std::vector<float> readWav(const std::string &path)
+{
+    const std::vector<uint8_t> file = readFile(path);
+    std::vector<float> samples;
+    size_t at = 12;
+    while (at + 8 <= file.size())
+    {
+        uint32_t size;
+        std::memcpy(&size, &file[at + 4], 4);
+        if (std::memcmp(&file[at], "data", 4) == 0)
+        {
+            const size_t bytes = std::min((size_t)size, file.size() - at - 8);
+            samples.resize(bytes / 4);
+            if (!samples.empty())
+                std::memcpy(samples.data(), &file[at + 8], samples.size() * 4);
+            break;
+        }
+        at += 8 + size + (size & 1);
+    }
+    return samples;
+}
+
+struct OggPage
+{
+    bool first, last;
+    long long position;
+    std::vector<std::vector<uint8_t>> packets; // the ones that end on it
+};
+
+// The pages of an Ogg file with one stream, and the packets on each. No
+// packet of these files is in more than one page.
+static std::vector<OggPage> readOgg(const std::string &path)
+{
+    const std::vector<uint8_t> file = readFile(path);
+    std::vector<OggPage> pages;
+    size_t at = 0;
+    while (at + 27 <= file.size() && std::memcmp(&file[at], "OggS", 4) == 0)
+    {
+        OggPage page;
+        page.first = (file[at + 5] & 2) != 0;
+        page.last = (file[at + 5] & 4) != 0;
+        std::memcpy(&page.position, &file[at + 6], 8);
+        const int segments = file[at + 26];
+        size_t body = at + 27 + segments;
+        std::vector<uint8_t> packet;
+        for (int i = 0; i < segments; i++)
+        {
+            const int size = file[at + 27 + i];
+            packet.insert(packet.end(), file.begin() + body, file.begin() + body + size);
+            body += size;
+            if (size < 255)
+            {
+                page.packets.push_back(packet);
+                packet.clear();
+            }
+        }
+        pages.push_back(page);
+        at = body;
+    }
+    return pages;
+}
+
+struct OpusFile
+{
+    bool valid = false;
+    int preSkip = 0;
+    long long frames = 0;     // what a player plays
+    std::vector<float> audio; // the first channel of it
+};
+
+// Checks that the file at [path] is laid out as a player expects, and
+// decodes it as one does: without the frames to skip at the start, up to
+// the position of the last page.
+static OpusFile readOpus(const std::string &path, int channels)
+{
+    OpusFile result;
+    const std::vector<OggPage> pages = readOgg(path);
+    CHECK(pages.size() >= 3, "%zu pages", pages.size());
+    if (pages.size() < 3)
+        return result;
+
+    const auto &head = pages[0];
+    CHECK(head.first && head.packets.size() == 1 && head.packets[0].size() == 19 &&
+              std::memcmp(head.packets[0].data(), "OpusHead", 8) == 0,
+          "the first page is not the header alone");
+    if (head.packets.empty() || head.packets[0].size() < 19)
+        return result;
+    result.preSkip = head.packets[0][10] | (head.packets[0][11] << 8);
+    CHECK(head.packets[0][9] == channels, "%d channels in the header", head.packets[0][9]);
+    CHECK(pages[1].packets.size() == 1 && pages[1].packets[0].size() >= 8 &&
+              std::memcmp(pages[1].packets[0].data(), "OpusTags", 8) == 0,
+          "the second page has %zu packets: the comments are not alone on it", pages[1].packets.size());
+    CHECK(pages.back().last, "the last page does not end the stream");
+
+    int error = 0;
+    OpusDecoder *decoder = opus_decoder_create(48000, channels, &error);
+    CHECK(decoder != nullptr && error == OPUS_OK, "no decoder");
+    if (decoder == nullptr)
+        return result;
+    std::vector<float> decoded;
+    std::vector<float> frame((size_t)5760 * channels);
+    long long position = 0;
+    bool positions = true, packetsValid = true;
+    for (size_t p = 2; p < pages.size(); p++)
+    {
+        for (const auto &packet : pages[p].packets)
+        {
+            if (packet.empty())
+            {
+                packetsValid = false;
+                continue;
+            }
+            const int n = opus_decode_float(decoder, packet.data(), (opus_int32)packet.size(), frame.data(), 5760, 0);
+            if (n <= 0)
+            {
+                packetsValid = false;
+                continue;
+            }
+            for (int i = 0; i < n; i++)
+                decoded.push_back(frame[(size_t)i * channels]);
+            position += n;
+        }
+        // The position of a page is where its last packet ends. The last
+        // page may end before that: the rest is not played.
+        if (p + 1 < pages.size())
+            positions = positions && pages[p].position == position;
+        else
+            positions = positions && pages[p].position <= position && pages[p].position > position - 960;
+    }
+    opus_decoder_destroy(decoder);
+    CHECK(packetsValid, "an empty packet, or one that does not decode");
+    CHECK(positions, "a page is not at the position its packets end at");
+
+    const long long end = std::min(pages.back().position, (long long)decoded.size());
+    result.frames = end - result.preSkip;
+    if (result.frames > 0)
+        result.audio.assign(decoded.begin() + result.preSkip, decoded.begin() + end);
+    result.valid = true;
+    return result;
+}
+
+// The k-th sample given to the callbacks of a recording, counted over all of
+// them. The loud ones are over the threshold of the silence, the quiet ones
+// under it, and no two neighbours are equal.
+static float sample(long k, bool loud)
+{
+    return loud ? 0.5f + (float)(k % 997) * 1e-4f : (float)(k % 9973 + 1) * 1e-6f;
+}
+
+struct Recording
+{
+    int format = 0; // 0 WAV, 1 Ogg Opus
+    int channels = 1;
+    float secondsBefore = 0;
+    long pauseFrom = -1, pauseTo = -1; // callbacks: the first, one past the last
+};
+
+// Records 6 callbacks of sound, 40 of silence and 6 of sound, with silence
+// detection. Gives the path of the file and the samples it must hold.
+static bool record(const Recording &r, std::string &path, std::vector<float> &expected)
+{
+    if (!openCapture(r.channels))
+        return false;
+    path = gDirectory + (r.format == 1 ? "/recording_test.opus" : "/recording_test.wav");
+    std::remove(path.c_str());
+
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.0f);
+    gCapture.setSilenceDetection(true);
+    gCapture.setSecondsOfAudioToWriteBefore(r.secondsBefore);
+    if (gCapture.startRecording(path.c_str(), (RecordingFormat)r.format) != captureNoError)
+    {
+        CHECK(false, "the recording did not start");
+        return false;
+    }
+
+    const long total = 52;
+    std::vector<std::vector<float>> given(total);
+    long k = 0;
+    for (gCallback = 0; gCallback < total; gCallback++)
+    {
+        const bool loud = gCallback < 6 || gCallback >= 46;
+        auto &buffer = given[gCallback];
+        buffer.resize((size_t)kFrames * r.channels);
+        for (auto &v : buffer)
+            v = sample(k++, loud);
+        if (gCallback == r.pauseFrom)
+            gCapture.setPauseRecording(true);
+        if (gCallback == r.pauseTo)
+            gCapture.setPauseRecording(false);
+        std::vector<float> copy = buffer; // the callback may change its input
+        data_callback(&gDevice, nullptr, copy.data(), kFrames);
+    }
+    gCapture.stopRecording();
+    gCapture.dispose();
+
+    CHECK(gEvents.size() == 2 && gEvents[0].silent && !gEvents[1].silent,
+          "%zu silence events, expected a silence and then a sound", gEvents.size());
+    if (gEvents.size() != 2)
+        return false;
+    for (const auto &e : gEvents)
+        CHECK(std::isfinite(e.db) && (e.silent ? e.db < kThresholdDb : e.db >= kThresholdDb),
+              "%s reported with %.2f dB", e.silent ? "a silence" : "a sound", e.db);
+
+    // The callbacks before the silence, the last seconds of the silence, the
+    // callbacks from the sound on. Nothing of a callback while paused.
+    const long silenceAt = gEvents[0].callback, soundAt = gEvents[1].callback;
+    auto paused = [&](long c) { return c >= r.pauseFrom && c < r.pauseTo; };
+    std::vector<float> quiet;
+    expected.clear();
+    for (long c = 0; c < silenceAt; c++)
+        if (!paused(c))
+            expected.insert(expected.end(), given[c].begin(), given[c].end());
+    for (long c = silenceAt; c < soundAt; c++)
+        if (!paused(c))
+            quiet.insert(quiet.end(), given[c].begin(), given[c].end());
+    size_t keep = std::min(quiet.size(), (size_t)((long)(r.secondsBefore * kRate)) * (size_t)r.channels);
+    if (paused(soundAt))
+        keep = 0;
+    expected.insert(expected.end(), quiet.end() - keep, quiet.end());
+    for (long c = soundAt; c < total; c++)
+        if (!paused(c))
+            expected.insert(expected.end(), given[c].begin(), given[c].end());
+    return true;
+}
+
+static void checkWav(const Recording &r, const char *what)
+{
+    std::string path;
+    std::vector<float> expected;
+    if (!record(r, path, expected))
+        return;
+    const std::vector<float> got = readWav(path);
+    size_t different = 0;
+    const size_t common = std::min(got.size(), expected.size());
+    while (different < common && std::memcmp(&got[different], &expected[different], 4) == 0)
+        different++;
+    CHECK(got.size() == expected.size() && different == common,
+          "%s: %zu frames in the file, %zu expected, first difference at frame %zu",
+          what, got.size() / r.channels, expected.size() / r.channels, different / r.channels);
+}
+
+static void checkOpus(const Recording &r, const char *what)
+{
+    std::string path;
+    std::vector<float> expected;
+    if (!record(r, path, expected))
+        return;
+    const OpusFile file = readOpus(path, r.channels);
+    const long long frames = (long long)(expected.size() / r.channels);
+    CHECK(file.valid && file.frames == frames, "%s: plays %lld frames, %lld recorded", what, file.frames, frames);
+}
+
+static void testWav()
+{
+    Recording r;
+    for (const int channels : {1, 2})
+    {
+        r.channels = channels;
+        r.secondsBefore = 0.05f; // 5 callbacks
+        checkWav(r, channels == 1 ? "1 channel, 0.05 s kept" : "2 channels, 0.05 s kept");
+        r.secondsBefore = 0.002f; // less than half a callback
+        checkWav(r, channels == 1 ? "1 channel, 0.002 s kept" : "2 channels, 0.002 s kept");
+        r.secondsBefore = 0;
+        checkWav(r, channels == 1 ? "1 channel, nothing kept" : "2 channels, nothing kept");
+    }
+}
+
+static void testOpus()
+{
+    Recording r;
+    r.format = 1;
+    for (const int channels : {1, 2})
+    {
+        r.channels = channels;
+        r.secondsBefore = 0.05f;
+        checkOpus(r, channels == 1 ? "1 channel, 0.05 s kept" : "2 channels, 0.05 s kept");
+        r.secondsBefore = 0;
+        checkOpus(r, channels == 1 ? "1 channel, nothing kept" : "2 channels, nothing kept");
+    }
+}
+
+// Writes [frames] frames at [rate] to an Opus file: silence, then a 1 kHz
+// tone from [toneAt] on. Reads it back as a player does.
+static void checkStart(int rate, int channels, long frames, long toneAt, const char *what)
+{
+    const std::string path = gDirectory + "/recording_test_start.opus";
+    std::remove(path.c_str());
+    ma_device_config config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = (ma_uint32)channels;
+    config.sampleRate = (ma_uint32)rate;
+
+    WriteAudio::OpusOggWriter writer;
+    if (writer.init(path.c_str(), config) != captureNoError)
+    {
+        CHECK(false, "%s: the writer did not open", what);
+        return;
+    }
+    std::vector<float> buffer;
+    for (long at = 0; at < frames; at += 441)
+    {
+        const long n = std::min(441L, frames - at);
+        buffer.resize((size_t)n * channels);
+        for (long i = 0; i < n; i++)
+        {
+            const long f = at + i;
+            const float v = f < toneAt ? 0.0f : 0.5f * std::sin(2.0f * 3.14159265f * 1000.0f * (float)(f - toneAt) / (float)rate);
+            for (int c = 0; c < channels; c++)
+                buffer[(size_t)i * channels + c] = v;
+        }
+        writer.write(buffer.data(), (ma_uint64)n);
+    }
+    writer.close();
+
+    const OpusFile file = readOpus(path, channels);
+    if (!file.valid)
+        return;
+    // At 48 kHz the length is exact. The resampler may differ by a frame.
+    const long long frames48 = std::llround((double)frames * 48000.0 / rate);
+    const long long tone48 = std::llround((double)toneAt * 48000.0 / rate);
+    CHECK(std::llabs(file.frames - frames48) <= (rate == 48000 ? 0 : 2),
+          "%s: plays %lld frames, %lld recorded", what, file.frames, frames48);
+    long long found = -1;
+    for (size_t i = 0; i < file.audio.size() && found < 0; i++)
+        if (std::fabs(file.audio[i]) > 0.1f)
+            found = (long long)i;
+    // A millisecond: the codec does not keep the samples.
+    CHECK(found >= 0 && std::llabs(found - tone48) <= 48,
+          "%s: the tone starts at frame %lld of what is played, at %lld of what was recorded",
+          what, found, tone48);
+}
+
+static void testStart()
+{
+    checkStart(48000, 1, 7200, 4800, "48 kHz, 1 channel");
+    checkStart(48000, 2, 9600, 4800, "48 kHz, 2 channels, whole packets");
+    checkStart(44100, 1, 44100, 22050, "44.1 kHz");
+    checkStart(22050, 2, 30000, 11025, "22.05 kHz, 2 channels");
+    checkStart(48000, 1, 100, 50, "100 frames");
+}
+
+static void testPause()
+{
+    Recording r;
+    r.channels = 2;
+    r.secondsBefore = 0.05f;
+    r.pauseFrom = 20; // during the silence, and still paused at the sound
+    r.pauseTo = 52;
+    checkWav(r, "paused from the silence on");
+
+    r.secondsBefore = 0.1f; // 10 callbacks: some from before the pause
+    r.pauseTo = 40;         // back during the silence
+    checkWav(r, "paused during the silence");
+
+    r.format = 1;
+    r.channels = 1;
+    r.secondsBefore = 0.05f;
+    r.pauseTo = 52;
+    checkOpus(r, "Opus, paused from the silence on");
+}
+
+// Gives [callbacks] loud callbacks of one channel to the capture, and adds
+// their samples to [given]. [k] counts the samples over the calls.
+static void feed(std::vector<float> &given, int callbacks, long &k)
+{
+    for (int i = 0; i < callbacks; i++)
+    {
+        std::vector<float> buffer(kFrames);
+        for (auto &v : buffer)
+            v = sample(k++, true);
+        given.insert(given.end(), buffer.begin(), buffer.end());
+        data_callback(&gDevice, nullptr, buffer.data(), kFrames);
+    }
+}
+
+// Whether the file at [path] holds [expected]: sample by sample for a WAV
+// file, as many frames for an Opus one.
+static bool holds(const std::string &path, int format, const std::vector<float> &expected)
+{
+    if (format == 1)
+    {
+        const OpusFile file = readOpus(path, 1);
+        return file.valid && file.frames == (long long)expected.size();
+    }
+    const std::vector<float> got = readWav(path);
+    return got.size() == expected.size() &&
+           (got.empty() || std::memcmp(got.data(), expected.data(), got.size() * 4) == 0);
+}
+
+static void testRestart()
+{
+    for (const int format : {0, 1})
+    {
+        if (!openCapture(1))
+            return;
+        const char *name = format == 1 ? "Opus" : "WAV";
+        const std::string extension = format == 1 ? ".opus" : ".wav";
+        const std::string a = gDirectory + "/recording_test_a" + extension;
+        const std::string b = gDirectory + "/recording_test_b" + extension;
+        std::remove(a.c_str());
+        std::remove(b.c_str());
+
+        std::vector<float> first, second, none;
+        long k = 0;
+        CHECK(gCapture.startRecording(a.c_str(), (RecordingFormat)format) == captureNoError,
+              "%s: the first recording did not start", name);
+        feed(first, 10, k);
+        CHECK(gCapture.startRecording(b.c_str(), (RecordingFormat)format) == captureNoError,
+              "%s: the second recording did not start", name);
+        // Read while the second one is running: the first is closed already.
+        CHECK(holds(a, format, first), "%s: the first file is not whole when the second recording starts", name);
+        feed(second, 10, k);
+
+        // One that does not start ends the one that is running too, and the
+        // audio that comes after goes nowhere.
+        const std::string nowhere = gDirectory + "/recording_test_no_such_directory/c" + extension;
+        CHECK(gCapture.startRecording(nowhere.c_str(), (RecordingFormat)format) != captureNoError,
+              "%s: a recording in no directory started", name);
+        CHECK(!gCapture.isRecording, "%s: still recording after a recording that did not start", name);
+        CHECK(holds(b, format, second), "%s: the second file is not whole after a recording that did not start",
+              name);
+        feed(none, 5, k);
+        gCapture.stopRecording();
+        CHECK(holds(b, format, second), "%s: the second file changed after it was closed", name);
+        gCapture.dispose();
+    }
+}
+
+static void testDevice()
+{
+    for (const int format : {0, 1})
+    {
+        if (!openCapture(1))
+            return;
+        const char *name = format == 1 ? "Opus" : "WAV";
+        const std::string path = gDirectory + (format == 1 ? "/recording_test_device.opus" : "/recording_test_device.wav");
+        std::remove(path.c_str());
+
+        std::vector<float> given;
+        long k = 0;
+        CHECK(gCapture.startRecording(path.c_str(), (RecordingFormat)format) == captureNoError,
+              "%s: the recording did not start", name);
+        feed(given, 10, k);
+        // What flutter_recorder_setLoopback() does.
+        gCapture.setLoopback(true);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%s: the device did not open again", name);
+        CHECK(gCapture.isRecording, "%s: the recording ended when the device was opened again", name);
+        feed(given, 10, k);
+        gCapture.setLoopback(false);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%s: the device did not open a third time", name);
+        feed(given, 10, k);
+        gCapture.stopRecording();
+        CHECK(holds(path, format, given), "%s: the file does not hold the audio of before and after", name);
+        gCapture.dispose();
+    }
+}
+
+// An Opus writer that cannot start: no encoder for 3 channels, then a file
+// that cannot be made. Neither leaves a file, and the writer starts after.
+static void testOpen()
+{
+    const std::string path = gDirectory + "/recording_test_open.opus";
+    std::remove(path.c_str());
+    ma_device_config config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 3;
+    config.sampleRate = 48000;
+
+    WriteAudio::OpusOggWriter writer;
+    CHECK(writer.init(path.c_str(), config) != captureNoError, "a writer of 3 channels opened");
+    CHECK(!writer.isRecording(), "a writer that did not open is recording");
+    FILE *left = std::fopen(path.c_str(), "rb");
+    CHECK(left == nullptr, "a recording that did not start left a file");
+    if (left != nullptr)
+        std::fclose(left);
+    std::vector<float> buffer((size_t)kFrames * 3, 0.25f);
+    CHECK(writer.write(buffer.data(), kFrames) != captureNoError, "a writer that did not open takes audio");
+
+    config.capture.channels = 1;
+    const std::string nowhere = gDirectory + "/recording_test_no_such_directory/a.opus";
+    CHECK(writer.init(nowhere.c_str(), config) == failedToInitializeRecording, "a file in no directory opened");
+    CHECK(!writer.isRecording(), "a writer with no file is recording");
+
+    CHECK(writer.init(path.c_str(), config) == captureNoError, "the writer did not open after two that failed");
+    for (int i = 0; i < 10; i++)
+        writer.write(buffer.data(), kFrames);
+    writer.close();
+    const OpusFile file = readOpus(path, 1);
+    CHECK(file.valid && file.frames == 10 * kFrames, "the file after two that failed plays %lld frames, %d recorded",
+          file.frames, 10 * kFrames);
+}
+
+// Gives [callbacks] callbacks of [buffer] one after the other, with no wait:
+// the time of the silence detection is the audio it is given, 10 ms each.
+// Stops after the first event when [untilEvent]. Returns the callbacks given.
+static int give(const std::vector<float> &buffer, int callbacks, bool untilEvent = false)
+{
+    for (int i = 0; i < callbacks; i++)
+    {
+        std::vector<float> copy = buffer; // the callback may change its input
+        data_callback(&gDevice, nullptr, copy.data(), kFrames);
+        gCallback++;
+        if (untilEvent && !gEvents.empty())
+            return i + 1;
+    }
+    return callbacks;
+}
+
+static void testSilence()
+{
+    std::vector<float> loud(kFrames, 0.5f), quiet(kFrames, 0.0f);
+    // What a silence of 0.2 s takes: 0.2 s from the callback the level goes
+    // under the threshold at. After a sound the level is a mean of the last 4
+    // callbacks, so that is up to 4 callbacks after the audio went quiet.
+    const auto waitedRight = [](int callbacks) { return callbacks > 20 && callbacks <= 25; };
+
+    for (const int soundBefore : {0, 30})
+    {
+        if (!openCapture(1))
+            return;
+        gCapture.setSilenceThresholdDb(kThresholdDb);
+        gCapture.setSilenceDuration(0.2f);
+        gCapture.setSilenceDetection(true);
+
+        give(loud, soundBefore);
+        gEvents.clear();
+        const int waited = give(quiet, 100, true);
+        give(quiet, 20);
+        gCapture.dispose();
+
+        CHECK(gEvents.size() == 1 && gEvents[0].silent, "after %d callbacks of sound: %zu events", soundBefore,
+              gEvents.size());
+        CHECK(waitedRight(waited),
+              "after %d callbacks of sound: silence reported %d callbacks after the audio went quiet, 0.2 s to wait",
+              soundBefore, waited);
+    }
+
+    // The time is the audio given, whatever a clock says meanwhile: 5 quiet
+    // callbacks are 50 ms of silence, even when they come over 0.3 s.
+    if (!openCapture(1))
+        return;
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.2f);
+    gCapture.setSilenceDetection(true);
+    for (int i = 0; i < 5; i++)
+    {
+        give(quiet, 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(75));
+    }
+    CHECK(gEvents.empty(), "%zu events after 50 ms of silence given over 0.3 s", gEvents.size());
+    gCapture.dispose();
+
+    // A level that comes back before silenceDuration: no silence started, so
+    // none ends. The silence after it waits its whole time.
+    if (!openCapture(1))
+        return;
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.2f);
+    gCapture.setSilenceDetection(true);
+    give(loud, 10);
+    give(quiet, 12);
+    give(loud, 10);
+    CHECK(gEvents.empty(), "%zu events for 0.12 s under the threshold, 0.2 s to wait%s", gEvents.size(),
+          !gEvents.empty() && !gEvents[0].silent ? ": a sound, with no silence before it" : "");
+    gEvents.clear();
+    const int waited = give(quiet, 100, true);
+    CHECK(gEvents.size() == 1 && gEvents[0].silent && waitedRight(waited),
+          "after a short silence: %zu events, the silence %d callbacks after the audio went quiet", gEvents.size(),
+          waited);
+    give(loud, 10);
+    CHECK(gEvents.size() == 2 && !gEvents[1].silent, "%zu events after a silence and a sound, expected 2",
+          gEvents.size());
+    give(loud, 10);
+    give(quiet, 3);
+    give(loud, 10);
+    CHECK(gEvents.size() == 2, "%zu events after one silence and its sound, expected 2", gEvents.size());
+    gCapture.dispose();
+
+    // A silence that was reported ends at the next sound, also when a longer
+    // silenceDuration was set while it lasted.
+    if (!openCapture(1))
+        return;
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.05f);
+    gCapture.setSilenceDetection(true);
+    give(quiet, 100, true);
+    CHECK(gEvents.size() == 1 && gEvents[0].silent, "%zu events for a silence of 0.05 s", gEvents.size());
+    gCapture.setSilenceDuration(5.0f);
+    give(loud, 10);
+    CHECK(gEvents.size() == 2 && !gEvents[1].silent, "%zu events: the silence did not end at the sound",
+          gEvents.size());
+    gCapture.dispose();
+}
+
+static void testLevel()
+{
+    if (!openCapture(2))
+        return;
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.0f);
+    gCapture.setSilenceDetection(true);
+
+    // Each callback is silent in its first half and loud in its second.
+    std::vector<float> buffer((size_t)kFrames * 2, 0.0f);
+    for (size_t i = buffer.size() / 2; i < buffer.size(); i++)
+        buffer[i] = 0.5f;
+    for (int i = 0; i < 20; i++)
+    {
+        std::vector<float> copy = buffer;
+        data_callback(&gDevice, nullptr, copy.data(), kFrames);
+    }
+    const float db = gCapture.getVolumeDb();
+    gCapture.dispose();
+
+    // Half of the samples at 0.5: a mean square of 0.125.
+    const float expected = 10.0f * std::log10(0.125f);
+    CHECK(std::fabs(db - expected) < 0.5f, "level %.2f dB, expected %.2f", db, expected);
+    CHECK(gEvents.empty(), "%zu silence events for a callback that is half loud", gEvents.size());
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2)
+    {
+        std::fprintf(stderr, "usage: recording_test <output directory> [case]\n");
+        return 2;
+    }
+    gDirectory = argv[1];
+    const struct
+    {
+        const char *name;
+        void (*run)();
+    } cases[] = {
+        {"wav", testWav},
+        {"opus", testOpus},
+        {"start", testStart},
+        {"open", testOpen},
+        {"pause", testPause},
+        {"restart", testRestart},
+        {"device", testDevice},
+        {"silence", testSilence},
+        {"level", testLevel},
+    };
+    const char *only = argc > 2 ? argv[2] : nullptr;
+    bool ran = false;
+    for (const auto &c : cases)
+    {
+        if (only != nullptr && std::strcmp(only, c.name) != 0)
+            continue;
+        std::printf("%s\n", c.name);
+        c.run();
+        ran = true;
+    }
+    if (!ran)
+    {
+        std::fprintf(stderr, "unknown case '%s'\n", only);
+        return 2;
+    }
+    std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
+    if (gFailures)
+    {
+        std::printf("FAILED\n");
+        return 1;
+    }
+    std::printf("ALL PASSED\n");
+    return 0;
+}

@@ -2,6 +2,7 @@
 #define FILTERS_H
 
 #include "../enums.h"
+#include "../fast_mutex.h"
 #include "generic_filter.h"
 
 #include <vector>
@@ -54,7 +55,11 @@ public:
 
     unsigned int mSamplerate;
 
+    /// The audio thread runs these at every callback, with [mutex] held.
+    /// The calls above come from one thread: it reads the list as it is, and
+    /// takes [mutex] for the moment it adds, removes or replaces a filter.
     std::vector<std::unique_ptr<FilterObject>> filters;
+    FastMutex mutex;
     std::map<RecorderFilterType, std::map<int, float>> mStoredParams;
 };
 

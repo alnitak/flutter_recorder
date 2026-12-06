@@ -440,16 +440,16 @@ function updateMemoryViews() {
   // need to do anything in updateMemoryViews.
   if (HEAP8?.buffer?.resizable) return;
   var b = getMemoryBuffer();
-  Module["HEAP8"] = HEAP8 = new Int8Array(b);
-  Module["HEAP16"] = HEAP16 = new Int16Array(b);
+  HEAP8 = new Int8Array(b);
+  HEAP16 = new Int16Array(b);
   Module["HEAPU8"] = HEAPU8 = new Uint8Array(b);
-  Module["HEAPU16"] = HEAPU16 = new Uint16Array(b);
-  Module["HEAP32"] = HEAP32 = new Int32Array(b);
-  Module["HEAPU32"] = HEAPU32 = new Uint32Array(b);
+  HEAPU16 = new Uint16Array(b);
+  HEAP32 = new Int32Array(b);
+  HEAPU32 = new Uint32Array(b);
   Module["HEAPF32"] = HEAPF32 = new Float32Array(b);
-  Module["HEAPF64"] = HEAPF64 = new Float64Array(b);
-  Module["HEAP64"] = HEAP64 = new BigInt64Array(b);
-  Module["HEAPU64"] = HEAPU64 = new BigUint64Array(b);
+  HEAPF64 = new Float64Array(b);
+  HEAP64 = new BigInt64Array(b);
+  HEAPU64 = new BigUint64Array(b);
 }
 
 // include: memoryprofiler.js
@@ -959,40 +959,6 @@ var ___cxa_throw = (ptr, type, destructor) => {
 
 var __abort_js = () => abort("native code called abort()");
 
-var _emscripten_get_now = () => performance.now();
-
-var _emscripten_date_now = () => Date.now();
-
-var nowIsMonotonic = 1;
-
-var checkWasiClock = clock_id => clock_id >= 0 && clock_id <= 3;
-
-var INT53_MAX = 9007199254740992;
-
-var INT53_MIN = -9007199254740992;
-
-var bigintToI53Checked = num => (num < INT53_MIN || num > INT53_MAX) ? NaN : Number(num);
-
-function _clock_time_get(clk_id, ignored_precision, ptime) {
-  ignored_precision = bigintToI53Checked(ignored_precision);
-  if (!checkWasiClock(clk_id)) {
-    return 28;
-  }
-  var now;
-  // all wasi clocks but realtime are monotonic
-  if (clk_id === 0) {
-    now = _emscripten_date_now();
-  } else if (nowIsMonotonic) {
-    now = _emscripten_get_now();
-  } else {
-    return 52;
-  }
-  // "now" is in ms, and wasi times are in ns.
-  var nsec = Math.round(now * 1e3 * 1e3);
-  HEAP64[SAFE_HEAP_INDEX(HEAP64, ((ptime) >> 3), "storing")] = BigInt(nsec);
-  return 0;
-}
-
 var readEmAsmArgsArray = [];
 
 var readEmAsmArgs = (sigPtr, buf) => {
@@ -1029,6 +995,10 @@ var runEmAsmFunction = (code, sigPtr, argbuf) => {
 };
 
 var _emscripten_asm_const_int = (code, sigPtr, argbuf) => runEmAsmFunction(code, sigPtr, argbuf);
+
+var _emscripten_date_now = () => Date.now();
+
+var _emscripten_get_now = () => performance.now();
 
 var getHeapMax = () => // Stay one Wasm page short of 4GB: while e.g. Chrome is able to allocate
 // full 4GB Wasm memories, the size will wrap back to 0 bytes in Wasm side
@@ -1140,6 +1110,12 @@ var SYSCALLS = {
 var _fd_close = fd => {
   abort("fd_close called without SYSCALLS_REQUIRE_FILESYSTEM");
 };
+
+var INT53_MAX = 9007199254740992;
+
+var INT53_MIN = -9007199254740992;
+
+var bigintToI53Checked = num => (num < INT53_MIN || num > INT53_MAX) ? NaN : Number(num);
 
 function _fd_seek(fd, offset, whence, newOffset) {
   offset = bigintToI53Checked(offset);
@@ -1385,148 +1361,16 @@ Module["getValue"] = getValue;
 
 Module["UTF8ToString"] = UTF8ToString;
 
+var missingLibrarySymbols = [ "writeI53ToI64", "writeI53ToI64Clamped", "writeI53ToI64Signaling", "writeI53ToU64Clamped", "writeI53ToU64Signaling", "readI53FromI64", "readI53FromU64", "convertI32PairToI53", "convertI32PairToI53Checked", "convertU32PairToI53", "getTempRet0", "setTempRet0", "createNamedFunction", "zeroMemory", "withStackSave", "strError", "inetPton4", "inetNtop4", "inetPton6", "inetNtop6", "readSockaddr", "writeSockaddr", "runMainThreadEmAsm", "jstoi_q", "getExecutableName", "autoResumeAudioContext", "getDynCaller", "dynCall", "handleException", "runtimeKeepalivePush", "runtimeKeepalivePop", "callUserCallback", "maybeExit", "asyncLoad", "asmjsMangle", "mmapAlloc", "HandleAllocator", "getUniqueRunDependency", "addRunDependency", "removeRunDependency", "addOnInit", "addOnPostCtor", "addOnPreMain", "addOnExit", "STACK_SIZE", "STACK_ALIGN", "POINTER_SIZE", "ASSERTIONS", "convertJsFunctionToWasm", "getEmptyTableSlot", "updateTableMap", "getFunctionAddress", "addFunction", "removeFunction", "intArrayFromString", "intArrayToString", "AsciiToString", "stringToAscii", "UTF16ToString", "stringToUTF16", "lengthBytesUTF16", "UTF32ToString", "stringToUTF32", "lengthBytesUTF32", "stringToNewUTF8", "registerKeyEventCallback", "maybeCStringToJsString", "findEventTarget", "getBoundingClientRect", "fillMouseEventData", "registerMouseEventCallback", "registerWheelEventCallback", "registerUiEventCallback", "registerFocusEventCallback", "fillDeviceOrientationEventData", "registerDeviceOrientationEventCallback", "fillDeviceMotionEventData", "registerDeviceMotionEventCallback", "screenOrientation", "fillOrientationChangeEventData", "registerOrientationChangeEventCallback", "fillFullscreenChangeEventData", "registerFullscreenChangeEventCallback", "callCanvasResizedCallback", "JSEvents_requestFullscreen", "JSEvents_resizeCanvasForFullscreen", "registerRestoreOldStyle", "hideEverythingExceptGivenElement", "restoreHiddenElements", "setLetterbox", "currentFullscreenStrategy", "softFullscreenResizeWebGLRenderTarget", "doRequestFullscreen", "fillPointerlockChangeEventData", "registerPointerlockChangeEventCallback", "registerPointerlockErrorEventCallback", "requestPointerLock", "fillVisibilityChangeEventData", "registerVisibilityChangeEventCallback", "registerTouchEventCallback", "fillGamepadEventData", "registerGamepadEventCallback", "registerBeforeUnloadEventCallback", "fillBatteryEventData", "registerBatteryEventCallback", "setCanvasElementSize", "getCanvasElementSize", "jsStackTrace", "getCallstack", "convertPCtoSourceLocation", "getEnvStrings", "checkWasiClock", "wasiRightsToMuslOFlags", "wasiOFlagsToMuslOFlags", "initRandomFill", "randomFill", "safeSetTimeout", "setImmediateWrapped", "safeRequestAnimationFrame", "clearImmediateWrapped", "registerPostMainLoop", "registerPreMainLoop", "getPromise", "makePromise", "addPromise", "idsToPromises", "makePromiseCallback", "findMatchingCatch", "incrementUncaughtExceptionCount", "decrementUncaughtExceptionCount", "Browser_asyncPrepareDataCounter", "isLeapYear", "ydayFromDate", "arraySum", "addDays", "getSocketFromFD", "getSocketAddress", "FS_createPreloadedFile", "FS_preloadFile", "FS_modeStringToFlags", "FS_getMode", "FS_fileDataToTypedArray", "FS_stdin_getChar", "FS_mkdirTree", "_setNetworkCallback", "heapObjectForWebGLType", "toTypedArrayIndex", "webgl_enable_ANGLE_instanced_arrays", "webgl_enable_OES_vertex_array_object", "webgl_enable_WEBGL_draw_buffers", "webgl_enable_WEBGL_multi_draw", "webgl_enable_EXT_polygon_offset_clamp", "webgl_enable_EXT_clip_control", "webgl_enable_WEBGL_polygon_mode", "emscriptenWebGLGet", "computeUnpackAlignedImageSize", "colorChannelsInGlTextureFormat", "emscriptenWebGLGetTexPixelData", "emscriptenWebGLGetUniform", "webglGetProgramUniformLocation", "webglGetUniformLocation", "webglPrepareUniformLocationsBeforeFirstUse", "webglGetLeftBracePos", "emscriptenWebGLGetVertexAttrib", "__glGetActiveAttribOrUniform", "writeGLArray", "registerWebGlEventCallback", "runAndAbortIfError", "writeStringToMemory", "writeAsciiToMemory", "allocateUTF8", "allocateUTF8OnStack", "demangle", "stackTrace", "getNativeTypeSize" ];
+
+missingLibrarySymbols.forEach(missingLibrarySymbol);
+
+var unexportedSymbols = [ "run", "out", "err", "callMain", "abort", "wasmExports", "writeStackCookie", "checkStackCookie", "INT53_MAX", "INT53_MIN", "bigintToI53Checked", "HEAP8", "HEAP16", "HEAPU16", "HEAP32", "HEAPU32", "HEAPF64", "HEAP64", "HEAPU64", "stackSave", "stackRestore", "stackAlloc", "ptrToString", "exitJS", "getHeapMax", "growMemory", "ENV", "ERRNO_CODES", "DNS", "Protocols", "Sockets", "timers", "warnOnce", "readEmAsmArgsArray", "readEmAsmArgs", "runEmAsmFunction", "keepRuntimeAlive", "alignMemory", "wasmTable", "wasmMemory", "noExitRuntime", "addOnPreRun", "addOnPostRun", "freeTableIndexes", "functionsInTableMap", "PATH", "PATH_FS", "UTF8Decoder", "UTF8ArrayToString", "stringToUTF8Array", "stringToUTF8", "lengthBytesUTF8", "UTF16Decoder", "stringToUTF8OnStack", "writeArrayToMemory", "JSEvents", "specialHTMLTargets", "findCanvasEventTarget", "restoreOldWindowedStyle", "UNWIND_CACHE", "ExitStatus", "flush_NO_FILESYSTEM", "emSetImmediate", "emClearImmediate_deps", "emClearImmediate", "promiseMap", "uncaughtExceptionCount", "exceptionCaught", "ExceptionInfo", "Browser", "requestFullscreen", "setCanvasSize", "getUserMedia", "createContext", "getPreloadedImageData__data", "wget", "MONTH_DAYS_REGULAR", "MONTH_DAYS_LEAP", "MONTH_DAYS_REGULAR_CUMULATIVE", "MONTH_DAYS_LEAP_CUMULATIVE", "SYSCALLS", "preloadPlugins", "FS_stdin_getChar_buffer", "FS_unlink", "FS_createPath", "FS_createDevice", "FS_readFile", "FS", "FS_root", "FS_mounts", "FS_devices", "FS_streams", "FS_nextInode", "FS_nameTable", "FS_currentPath", "FS_initialized", "FS_ignorePermissions", "FS_filesystems", "FS_syncFSRequests", "FS_lookupPath", "FS_getPath", "FS_hashName", "FS_hashAddNode", "FS_hashRemoveNode", "FS_lookupNode", "FS_createNode", "FS_destroyNode", "FS_isRoot", "FS_isMountpoint", "FS_isFile", "FS_isDir", "FS_isLink", "FS_isChrdev", "FS_isBlkdev", "FS_isFIFO", "FS_isSocket", "FS_flagsToPermissionString", "FS_nodePermissions", "FS_mayLookup", "FS_mayCreate", "FS_mayDelete", "FS_mayOpen", "FS_checkOpExists", "FS_nextfd", "FS_getStreamChecked", "FS_getStream", "FS_createStream", "FS_closeStream", "FS_dupStream", "FS_doSetAttr", "FS_chrdev_stream_ops", "FS_major", "FS_minor", "FS_makedev", "FS_registerDevice", "FS_getDevice", "FS_getMounts", "FS_syncfs", "FS_mount", "FS_unmount", "FS_lookup", "FS_mknod", "FS_statfs", "FS_statfsStream", "FS_statfsNode", "FS_create", "FS_mkdir", "FS_mkdev", "FS_symlink", "FS_link", "FS_rename", "FS_rmdir", "FS_readdir", "FS_readlink", "FS_stat", "FS_fstat", "FS_lstat", "FS_doChmod", "FS_chmod", "FS_lchmod", "FS_fchmod", "FS_doChown", "FS_chown", "FS_lchown", "FS_fchown", "FS_doTruncate", "FS_truncate", "FS_ftruncate", "FS_utime", "FS_open", "FS_close", "FS_isClosed", "FS_llseek", "FS_read", "FS_write", "FS_mmap", "FS_msync", "FS_ioctl", "FS_writeFile", "FS_cwd", "FS_chdir", "FS_createDefaultDirectories", "FS_createDefaultDevices", "FS_createSpecialDirectories", "FS_createStandardStreams", "FS_staticInit", "FS_init", "FS_quit", "FS_findObject", "FS_analyzePath", "FS_createFile", "FS_createDataFile", "FS_forceLoadFile", "FS_createLazyFile", "MEMFS", "TTY", "PIPEFS", "SOCKFS", "tempFixedLengthArray", "miniTempWebGLFloatBuffers", "miniTempWebGLIntBuffers", "GL", "AL", "GLUT", "EGL", "GLEW", "IDBStore", "SDL", "SDL_gfx", "print", "printErr", "jstoi_s" ];
+
+unexportedSymbols.forEach(unexportedRuntimeSymbol);
+
 // End runtime exports
 // Begin JS library exports
-Module["ExitStatus"] = ExitStatus;
-
-Module["HEAP16"] = HEAP16;
-
-Module["HEAP32"] = HEAP32;
-
-Module["HEAP64"] = HEAP64;
-
-Module["HEAP8"] = HEAP8;
-
-Module["HEAPF32"] = HEAPF32;
-
-Module["HEAPF64"] = HEAPF64;
-
-Module["HEAPU16"] = HEAPU16;
-
-Module["HEAPU32"] = HEAPU32;
-
-Module["HEAPU64"] = HEAPU64;
-
-Module["HEAPU8"] = HEAPU8;
-
-Module["addOnPostRun"] = addOnPostRun;
-
-Module["onPostRuns"] = onPostRuns;
-
-Module["callRuntimeCallbacks"] = callRuntimeCallbacks;
-
-Module["addOnPreRun"] = addOnPreRun;
-
-Module["onPreRuns"] = onPreRuns;
-
-Module["getValue"] = getValue;
-
-Module["noExitRuntime"] = noExitRuntime;
-
-Module["ptrToString"] = ptrToString;
-
-Module["setValue"] = setValue;
-
-Module["stackRestore"] = stackRestore;
-
-Module["stackSave"] = stackSave;
-
-Module["warnOnce"] = warnOnce;
-
-Module["___assert_fail"] = ___assert_fail;
-
-Module["UTF8ToString"] = UTF8ToString;
-
-Module["UTF8ArrayToString"] = UTF8ArrayToString;
-
-Module["UTF8Decoder"] = UTF8Decoder;
-
-Module["findStringEnd"] = findStringEnd;
-
-Module["___cxa_throw"] = ___cxa_throw;
-
-Module["ExceptionInfo"] = ExceptionInfo;
-
-Module["uncaughtExceptionCount"] = uncaughtExceptionCount;
-
-Module["__Unwind_RaiseException"] = __Unwind_RaiseException;
-
-Module["__abort_js"] = __abort_js;
-
-Module["_clock_time_get"] = _clock_time_get;
-
-Module["_emscripten_get_now"] = _emscripten_get_now;
-
-Module["_emscripten_date_now"] = _emscripten_date_now;
-
-Module["nowIsMonotonic"] = nowIsMonotonic;
-
-Module["checkWasiClock"] = checkWasiClock;
-
-Module["bigintToI53Checked"] = bigintToI53Checked;
-
-Module["INT53_MAX"] = INT53_MAX;
-
-Module["INT53_MIN"] = INT53_MIN;
-
-Module["_emscripten_asm_const_int"] = _emscripten_asm_const_int;
-
-Module["runEmAsmFunction"] = runEmAsmFunction;
-
-Module["readEmAsmArgs"] = readEmAsmArgs;
-
-Module["readEmAsmArgsArray"] = readEmAsmArgsArray;
-
-Module["_emscripten_resize_heap"] = _emscripten_resize_heap;
-
-Module["getHeapMax"] = getHeapMax;
-
-Module["alignMemory"] = alignMemory;
-
-Module["growMemory"] = growMemory;
-
-Module["_exit"] = _exit;
-
-Module["exitJS"] = exitJS;
-
-Module["_proc_exit"] = _proc_exit;
-
-Module["keepRuntimeAlive"] = keepRuntimeAlive;
-
-Module["runtimeKeepaliveCounter"] = runtimeKeepaliveCounter;
-
-Module["_fd_close"] = _fd_close;
-
-Module["SYSCALLS"] = SYSCALLS;
-
-Module["_fd_seek"] = _fd_seek;
-
-Module["_fd_write"] = _fd_write;
-
-Module["flush_NO_FILESYSTEM"] = flush_NO_FILESYSTEM;
-
-Module["printChar"] = printChar;
-
-Module["printCharBuffers"] = printCharBuffers;
-
-Module["ccall"] = ccall;
-
-Module["getCFunc"] = getCFunc;
-
-Module["writeArrayToMemory"] = writeArrayToMemory;
-
-Module["stringToUTF8OnStack"] = stringToUTF8OnStack;
-
-Module["lengthBytesUTF8"] = lengthBytesUTF8;
-
-Module["stringToUTF8"] = stringToUTF8;
-
-Module["stringToUTF8Array"] = stringToUTF8Array;
-
-Module["stackAlloc"] = stackAlloc;
-
-Module["cwrap"] = cwrap;
-
 // End JS library exports
 // end include: postlibrary.js
 function checkIncomingModuleAPI() {
@@ -1560,37 +1404,44 @@ function checkIncomingModuleAPI() {
 }
 
 var ASM_CONSTS = {
-  87504: ($0, $1, $2, $3, $4) => {
+  87408: ($0, $1, $2, $3, $4) => {
     if (typeof _wasmRecorderVisualizationCallback === "function") {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   },
-  87630: ($0, $1, $2) => {
-    const data = new Uint8Array(HEAPU8.subarray($0, $0 + $1));
-    const blob = new Blob([ data ], {
-      type: "audio/wav"
+  87534: ($0, $1, $2, $3, $4, $5) => {
+    const mimeType = UTF8ToString($3);
+    const blob = new Blob([ new Uint8Array(HEAPU8.subarray($0, $0 + $1)) ], {
+      type: mimeType
     });
-    const name = UTF8ToString($2) || "output.wav";
-    if (window.showSaveFilePicker) {
-      window.showSaveFilePicker({
-        suggestedName: name,
-        types: [ {
-          description: "Audio WAV file",
-          accept: {
-            "audio/wav": [ ".wav" ]
-          }
-        } ]
-      }).then(handle => handle.createWritable()).then(writable => writable.write(blob)).then(() => writable.close()).catch(err => console.error("Error saving WAV file:", err));
-    } else {
+    const name = UTF8ToString($2);
+    const download = () => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = name;
       link.click();
       URL.revokeObjectURL(url);
+    };
+    if (!window.showSaveFilePicker) {
+      download();
+      return;
     }
+    window.showSaveFilePicker({
+      suggestedName: name,
+      types: [ {
+        description: UTF8ToString($4),
+        accept: {
+          [mimeType]: UTF8ToString($5).split(",")
+        }
+      } ]
+    }).then(handle => handle.createWritable()).then(writable => writable.write(blob).then(() => writable.close())).catch(err => {
+      if (err && err.name === "AbortError") return;
+      console.warn("flutter_recorder: the save picker failed, the file is downloaded.", err);
+      download();
+    });
   },
-  88300: () => {
+  88363: () => {
     if (!RecorderModule.wasmWorker) {
       var workerUri = "assets/packages/flutter_recorder/web/worker.dart.js";
       RecorderModule.wasmWorker = new Worker(workerUri);
@@ -1599,7 +1450,7 @@ var ASM_CONSTS = {
       console.log("EM_ASM web worker already created!");
     }
   },
-  88614: ($0, $1, $2) => {
+  88677: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1610,7 +1461,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  88800: ($0, $1, $2) => {
+  88863: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       const audioDataArray = new Uint8Array(RecorderModule.HEAPU8.subarray($1, $1 + $2));
       RecorderModule.wasmWorker.postMessage({
@@ -1621,7 +1472,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89063: ($0, $1) => {
+  89126: ($0, $1) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1631,22 +1482,22 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89230: ($0, $1, $2, $3, $4) => {
+  89293: ($0, $1, $2, $3, $4) => {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
-    if (typeof (window.miniaudio) === "undefined") {
-      window.miniaudio = {
+    if (typeof (window.flutter_recorder_miniaudio) === "undefined") {
+      window.flutter_recorder_miniaudio = {
         referenceCount: 0
       };
-      window.miniaudio.device_type = {};
-      window.miniaudio.device_type.playback = $0;
-      window.miniaudio.device_type.capture = $1;
-      window.miniaudio.device_type.duplex = $2;
-      window.miniaudio.device_state = {};
-      window.miniaudio.device_state.stopped = $3;
-      window.miniaudio.device_state.started = $4;
-      let miniaudio = window.miniaudio;
+      window.flutter_recorder_miniaudio.device_type = {};
+      window.flutter_recorder_miniaudio.device_type.playback = $0;
+      window.flutter_recorder_miniaudio.device_type.capture = $1;
+      window.flutter_recorder_miniaudio.device_type.duplex = $2;
+      window.flutter_recorder_miniaudio.device_state = {};
+      window.flutter_recorder_miniaudio.device_state.stopped = $3;
+      window.flutter_recorder_miniaudio.device_state.started = $4;
+      let miniaudio = window.flutter_recorder_miniaudio;
       miniaudio.devices = [];
       miniaudio.track_device = function(device) {
         for (var iDevice = 0; iDevice < miniaudio.devices.length; ++iDevice) {
@@ -1700,22 +1551,22 @@ var ASM_CONSTS = {
         document.addEventListener(event_type, miniaudio.unlock, true);
       });
     }
-    window.miniaudio.referenceCount += 1;
+    window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
-  91408: () => {
-    if (typeof (window.miniaudio) !== "undefined") {
-      window.miniaudio.unlock_event_types.map(function(event_type) {
-        document.removeEventListener(event_type, window.miniaudio.unlock, true);
+  91471: () => {
+    if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
+      window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
+        document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
       });
-      window.miniaudio.referenceCount -= 1;
-      if (window.miniaudio.referenceCount === 0) {
-        delete window.miniaudio;
+      window.flutter_recorder_miniaudio.referenceCount -= 1;
+      if (window.flutter_recorder_miniaudio.referenceCount === 0) {
+        delete window.flutter_recorder_miniaudio;
       }
     }
   },
-  91712: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
-  91816: () => {
+  91775: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
+  91879: () => {
     try {
       var temp = new (window.AudioContext || window.webkitAudioContext);
       var sampleRate = temp.sampleRate;
@@ -1725,27 +1576,27 @@ var ASM_CONSTS = {
       return 0;
     }
   },
-  91987: ($0, $1, $2, $3, $4, $5) => {
+  92050: ($0, $1, $2, $3, $4, $5) => {
     var deviceType = $0;
     var channels = $1;
     var sampleRate = $2;
     var bufferSize = $3;
     var pIntermediaryBuffer = $4;
     var pDevice = $5;
-    if (typeof (window.miniaudio) === "undefined") {
+    if (typeof (window.flutter_recorder_miniaudio) === "undefined") {
       return -1;
     }
     var device = {};
     var audioContextOptions = {};
-    if (deviceType == window.miniaudio.device_type.playback && sampleRate != 0) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.playback && sampleRate != 0) {
       audioContextOptions.sampleRate = sampleRate;
     }
     device.webaudio = new (window.AudioContext || window.webkitAudioContext)(audioContextOptions);
     device.webaudio.suspend();
-    device.state = window.miniaudio.device_state.stopped;
+    device.state = window.flutter_recorder_miniaudio.device_state.stopped;
     var channelCountIn = 0;
     var channelCountOut = channels;
-    if (deviceType != window.miniaudio.device_type.playback) {
+    if (deviceType != window.flutter_recorder_miniaudio.device_type.playback) {
       channelCountIn = channels;
     }
     device.scriptNode = device.webaudio.createScriptProcessor(bufferSize, channelCountIn, channelCountOut);
@@ -1753,7 +1604,7 @@ var ASM_CONSTS = {
       if (device.intermediaryBufferView == null || device.intermediaryBufferView.length == 0) {
         device.intermediaryBufferView = new Float32Array(HEAPF32.buffer, pIntermediaryBuffer, bufferSize * channels);
       }
-      if (deviceType == window.miniaudio.device_type.capture || deviceType == window.miniaudio.device_type.duplex) {
+      if (deviceType == window.flutter_recorder_miniaudio.device_type.capture || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
         for (var iChannel = 0; iChannel < channels; iChannel += 1) {
           var inputBuffer = e.inputBuffer.getChannelData(iChannel);
           var intermediaryBuffer = device.intermediaryBufferView;
@@ -1763,7 +1614,7 @@ var ASM_CONSTS = {
         }
         _ma_device_process_pcm_frames_capture__webaudio(pDevice, bufferSize, pIntermediaryBuffer);
       }
-      if (deviceType == window.miniaudio.device_type.playback || deviceType == window.miniaudio.device_type.duplex) {
+      if (deviceType == window.flutter_recorder_miniaudio.device_type.playback || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
         _ma_device_process_pcm_frames_playback__webaudio(pDevice, bufferSize, pIntermediaryBuffer);
         for (var iChannel = 0; iChannel < e.outputBuffer.numberOfChannels; ++iChannel) {
           var outputBuffer = e.outputBuffer.getChannelData(iChannel);
@@ -1778,7 +1629,7 @@ var ASM_CONSTS = {
         }
       }
     };
-    if (deviceType == window.miniaudio.device_type.capture || deviceType == window.miniaudio.device_type.duplex) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.capture || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
       navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false
@@ -1790,15 +1641,15 @@ var ASM_CONSTS = {
         console.log("Failed to get user media: " + error);
       });
     }
-    if (deviceType == window.miniaudio.device_type.playback) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.playback) {
       device.scriptNode.connect(device.webaudio.destination);
     }
     device.pDevice = pDevice;
-    return window.miniaudio.track_device(device);
+    return window.flutter_recorder_miniaudio.track_device(device);
   },
-  94864: $0 => window.miniaudio.get_device_by_index($0).webaudio.sampleRate,
-  94937: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  94927: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
+  95e3: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.scriptNode !== undefined) {
       device.scriptNode.onaudioprocess = function(e) {};
       device.scriptNode.disconnect();
@@ -1812,42 +1663,18 @@ var ASM_CONSTS = {
     device.webaudio = undefined;
     device.pDevice = undefined;
   },
-  95337: $0 => {
-    window.miniaudio.untrack_device_by_index($0);
+  95400: $0 => {
+    window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
-  95387: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  95450: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
-    device.state = window.miniaudio.device_state.started;
+    device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
-  95526: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  95589: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
-    device.state = window.miniaudio.device_state.stopped;
-  },
-  95666: ($0, $1, $2) => {
-    const data = new Uint8Array(HEAPU8.subarray($0, $0 + $1));
-    const blob = new Blob([ data ], {
-      type: "audio/ogg"
-    });
-    if (window.showSaveFilePicker) {
-      window.showSaveFilePicker({
-        suggestedName: UTF8ToString($2) || "output.opus",
-        types: [ {
-          description: "Ogg Opus file",
-          accept: {
-            "audio/ogg": [ ".opus", ".ogg" ]
-          }
-        } ]
-      }).then(handle => handle.createWritable()).then(writable => writable.write(blob)).then(() => writable.close()).catch(err => console.error("Error saving Opus file:", err));
-    } else {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = UTF8ToString($2) || "output.opus";
-      link.click();
-      URL.revokeObjectURL(url);
-    }
+    device.state = window.flutter_recorder_miniaudio.device_state.stopped;
   }
 };
 
@@ -1968,33 +1795,33 @@ var _memcpy = Module["_memcpy"] = makeInvalidEarlyAccess("_memcpy");
 
 var _memset = Module["_memset"] = makeInvalidEarlyAccess("_memset");
 
-var _fflush = Module["_fflush"] = makeInvalidEarlyAccess("_fflush");
+var _fflush = makeInvalidEarlyAccess("_fflush");
 
-var _strerror = Module["_strerror"] = makeInvalidEarlyAccess("_strerror");
+var _emscripten_stack_get_end = makeInvalidEarlyAccess("_emscripten_stack_get_end");
 
-var _emscripten_stack_get_end = Module["_emscripten_stack_get_end"] = makeInvalidEarlyAccess("_emscripten_stack_get_end");
+var _emscripten_stack_get_base = makeInvalidEarlyAccess("_emscripten_stack_get_base");
 
-var _emscripten_stack_get_base = Module["_emscripten_stack_get_base"] = makeInvalidEarlyAccess("_emscripten_stack_get_base");
+var _strerror = makeInvalidEarlyAccess("_strerror");
 
-var _sbrk = Module["_sbrk"] = makeInvalidEarlyAccess("_sbrk");
+var _sbrk = makeInvalidEarlyAccess("_sbrk");
 
-var _emscripten_get_sbrk_ptr = Module["_emscripten_get_sbrk_ptr"] = makeInvalidEarlyAccess("_emscripten_get_sbrk_ptr");
+var _emscripten_get_sbrk_ptr = makeInvalidEarlyAccess("_emscripten_get_sbrk_ptr");
 
-var _emscripten_stack_init = Module["_emscripten_stack_init"] = makeInvalidEarlyAccess("_emscripten_stack_init");
+var _emscripten_stack_init = makeInvalidEarlyAccess("_emscripten_stack_init");
 
-var _emscripten_stack_get_free = Module["_emscripten_stack_get_free"] = makeInvalidEarlyAccess("_emscripten_stack_get_free");
+var _emscripten_stack_get_free = makeInvalidEarlyAccess("_emscripten_stack_get_free");
 
-var __emscripten_stack_restore = Module["__emscripten_stack_restore"] = makeInvalidEarlyAccess("__emscripten_stack_restore");
+var __emscripten_stack_restore = makeInvalidEarlyAccess("__emscripten_stack_restore");
 
-var __emscripten_stack_alloc = Module["__emscripten_stack_alloc"] = makeInvalidEarlyAccess("__emscripten_stack_alloc");
+var __emscripten_stack_alloc = makeInvalidEarlyAccess("__emscripten_stack_alloc");
 
-var _emscripten_stack_get_current = Module["_emscripten_stack_get_current"] = makeInvalidEarlyAccess("_emscripten_stack_get_current");
+var _emscripten_stack_get_current = makeInvalidEarlyAccess("_emscripten_stack_get_current");
 
-var memory = Module["memory"] = makeInvalidEarlyAccess("memory");
+var memory = makeInvalidEarlyAccess("memory");
 
-var __indirect_function_table = Module["__indirect_function_table"] = makeInvalidEarlyAccess("__indirect_function_table");
+var __indirect_function_table = makeInvalidEarlyAccess("__indirect_function_table");
 
-var wasmMemory = Module["wasmMemory"] = makeInvalidEarlyAccess("wasmMemory");
+var wasmMemory = makeInvalidEarlyAccess("wasmMemory");
 
 function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["free"] != "undefined", "missing Wasm export: free");
@@ -2056,9 +1883,9 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["memcpy"] != "undefined", "missing Wasm export: memcpy");
   assert(typeof wasmExports["memset"] != "undefined", "missing Wasm export: memset");
   assert(typeof wasmExports["fflush"] != "undefined", "missing Wasm export: fflush");
-  assert(typeof wasmExports["strerror"] != "undefined", "missing Wasm export: strerror");
   assert(typeof wasmExports["emscripten_stack_get_end"] != "undefined", "missing Wasm export: emscripten_stack_get_end");
   assert(typeof wasmExports["emscripten_stack_get_base"] != "undefined", "missing Wasm export: emscripten_stack_get_base");
+  assert(typeof wasmExports["strerror"] != "undefined", "missing Wasm export: strerror");
   assert(typeof wasmExports["sbrk"] != "undefined", "missing Wasm export: sbrk");
   assert(typeof wasmExports["emscripten_get_sbrk_ptr"] != "undefined", "missing Wasm export: emscripten_get_sbrk_ptr");
   assert(typeof wasmExports["emscripten_stack_init"] != "undefined", "missing Wasm export: emscripten_stack_init");
@@ -2108,7 +1935,7 @@ function assignWasmExports(wasmExports) {
   _flutter_recorder_getVolumeDb = Module["_flutter_recorder_getVolumeDb"] = createExportWrapper("flutter_recorder_getVolumeDb", wasmExports["flutter_recorder_getVolumeDb"], 1);
   _flutter_recorder_setVisualizationEnabled = Module["_flutter_recorder_setVisualizationEnabled"] = createExportWrapper("flutter_recorder_setVisualizationEnabled", wasmExports["flutter_recorder_setVisualizationEnabled"], 4);
   _flutter_recorder_isVisualizationEnabled = Module["_flutter_recorder_isVisualizationEnabled"] = createExportWrapper("flutter_recorder_isVisualizationEnabled", wasmExports["flutter_recorder_isVisualizationEnabled"], 0);
-  _flutter_recorder_setFftSmoothing = Module["_flutter_recorder_setFftSmoothing"] = createExportWrapper("flutter_recorder_setFftSmoothing", wasmExports["flutter_recorder_setFftSmoothing"], 1);
+  _flutter_recorder_setFftSmoothing = Module["_flutter_recorder_setFftSmoothing"] = createExportWrapper("flutter_recorder_setFftSmoothing", wasmExports["flutter_recorder_setFftSmoothing"], 2);
   _flutter_recorder_setFftDecibelRange = Module["_flutter_recorder_setFftDecibelRange"] = createExportWrapper("flutter_recorder_setFftDecibelRange", wasmExports["flutter_recorder_setFftDecibelRange"], 2);
   _flutter_recorder_setLoopback = Module["_flutter_recorder_setLoopback"] = createExportWrapper("flutter_recorder_setLoopback", wasmExports["flutter_recorder_setLoopback"], 1);
   _flutter_recorder_isLoopbackEnabled = Module["_flutter_recorder_isLoopbackEnabled"] = createExportWrapper("flutter_recorder_isLoopbackEnabled", wasmExports["flutter_recorder_isLoopbackEnabled"], 0);
@@ -2126,19 +1953,19 @@ function assignWasmExports(wasmExports) {
   _ma_device_process_pcm_frames_playback__webaudio = Module["_ma_device_process_pcm_frames_playback__webaudio"] = createExportWrapper("ma_device_process_pcm_frames_playback__webaudio", wasmExports["ma_device_process_pcm_frames_playback__webaudio"], 3);
   _memcpy = Module["_memcpy"] = createExportWrapper("memcpy", wasmExports["memcpy"], 3);
   _memset = Module["_memset"] = createExportWrapper("memset", wasmExports["memset"], 3);
-  _fflush = Module["_fflush"] = createExportWrapper("fflush", wasmExports["fflush"], 1);
-  _strerror = Module["_strerror"] = createExportWrapper("strerror", wasmExports["strerror"], 1);
-  _emscripten_stack_get_end = Module["_emscripten_stack_get_end"] = wasmExports["emscripten_stack_get_end"];
-  _emscripten_stack_get_base = Module["_emscripten_stack_get_base"] = wasmExports["emscripten_stack_get_base"];
-  _sbrk = Module["_sbrk"] = createExportWrapper("sbrk", wasmExports["sbrk"], 1);
-  _emscripten_get_sbrk_ptr = Module["_emscripten_get_sbrk_ptr"] = wasmExports["emscripten_get_sbrk_ptr"];
-  _emscripten_stack_init = Module["_emscripten_stack_init"] = wasmExports["emscripten_stack_init"];
-  _emscripten_stack_get_free = Module["_emscripten_stack_get_free"] = wasmExports["emscripten_stack_get_free"];
-  __emscripten_stack_restore = Module["__emscripten_stack_restore"] = wasmExports["_emscripten_stack_restore"];
-  __emscripten_stack_alloc = Module["__emscripten_stack_alloc"] = wasmExports["_emscripten_stack_alloc"];
-  _emscripten_stack_get_current = Module["_emscripten_stack_get_current"] = wasmExports["emscripten_stack_get_current"];
-  memory = Module["memory"] = wasmMemory = wasmExports["memory"];
-  __indirect_function_table = Module["__indirect_function_table"] = wasmExports["__indirect_function_table"];
+  _fflush = createExportWrapper("fflush", wasmExports["fflush"], 1);
+  _emscripten_stack_get_end = wasmExports["emscripten_stack_get_end"];
+  _emscripten_stack_get_base = wasmExports["emscripten_stack_get_base"];
+  _strerror = createExportWrapper("strerror", wasmExports["strerror"], 1);
+  _sbrk = createExportWrapper("sbrk", wasmExports["sbrk"], 1);
+  _emscripten_get_sbrk_ptr = wasmExports["emscripten_get_sbrk_ptr"];
+  _emscripten_stack_init = wasmExports["emscripten_stack_init"];
+  _emscripten_stack_get_free = wasmExports["emscripten_stack_get_free"];
+  __emscripten_stack_restore = wasmExports["_emscripten_stack_restore"];
+  __emscripten_stack_alloc = wasmExports["_emscripten_stack_alloc"];
+  _emscripten_stack_get_current = wasmExports["emscripten_stack_get_current"];
+  memory = wasmMemory = wasmExports["memory"];
+  __indirect_function_table = wasmExports["__indirect_function_table"];
 }
 
 var wasmImports = {
@@ -2146,7 +1973,6 @@ var wasmImports = {
   /** @export */ __cxa_throw: ___cxa_throw,
   /** @export */ _abort_js: __abort_js,
   /** @export */ alignfault,
-  /** @export */ clock_time_get: _clock_time_get,
   /** @export */ emscripten_asm_const_int: _emscripten_asm_const_int,
   /** @export */ emscripten_date_now: _emscripten_date_now,
   /** @export */ emscripten_get_now: _emscripten_get_now,

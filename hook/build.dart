@@ -25,7 +25,7 @@ import 'package:hooks/hooks.dart';
 import 'package:native_toolchain_c/native_toolchain_c.dart';
 
 /// The asset id is `package:flutter_recorder/src/flutter_recorder.h`, matching
-/// the `asset-id` in `ffigen.yaml` used by the generated `@Native` bindings.
+/// the asset id in `tool/ffigen.dart` used by the generated `@Native` bindings.
 const _assetName = 'src/flutter_recorder.h';
 const _libName = 'flutter_recorder_plugin';
 
@@ -62,6 +62,10 @@ void main(List<String> args) async {
       if (os == OS.windows) ...['/Ox', '/EHsc'] else '-O3',
       if (os == OS.android) ...[
         '-ffast-math',
+        // -ffast-math lets the compiler take every float to be finite, and
+        // it then removes the std::isfinite checks that keep a NaN out of
+        // the autogain and of the FFT smoothing. Keep them.
+        '-fno-finite-math-only',
         '-funroll-loops',
         '-fomit-frame-pointer',
         '-ffunction-sections',

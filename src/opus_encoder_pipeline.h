@@ -27,7 +27,19 @@ public:
   void push(const void *input, ma_uint32 frameCount);
 
   /// Flush the remaining audio, padding with silence if necessary.
-  void flush();
+  ///
+  /// [tailFrames] frames of silence, at 48 kHz, are encoded after the audio.
+  /// The encoder is late by lookahead() frames: with that many the last of
+  /// the audio comes out of a decoder.
+  void flush(int tailFrames = 0);
+
+  /// The delay of the encoder, in frames at 48 kHz: what a decoder gives
+  /// before the first frame of the audio.
+  int lookahead() const { return lookahead_; }
+
+  /// The frames at 48 kHz given to the encoder since init(), without the
+  /// silence flush() adds.
+  ma_uint64 frames() const { return frames_; }
 
   /// Release the encoder and resampler.
   void reset();
@@ -53,6 +65,8 @@ private:
   ma_resampler resampler_;
   bool resamplerInitialized_;
   bool needResample_;
+  int lookahead_;
+  ma_uint64 frames_;
 
   std::vector<opus_int16> formatBuffer_;
   std::vector<opus_int16> resampleBuffer_;

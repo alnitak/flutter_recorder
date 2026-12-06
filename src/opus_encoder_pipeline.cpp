@@ -5,7 +5,8 @@
 
 OpusEncoderPipeline::OpusEncoderPipeline()
     : inputFormat_(ma_format_unknown), channels_(0), inputSampleRate_(0),
-      encoder_(nullptr), resamplerInitialized_(false), needResample_(false) {}
+      encoder_(nullptr), resamplerInitialized_(false), needResample_(false),
+      lookahead_(0), frames_(0) {}
 
 OpusEncoderPipeline::~OpusEncoderPipeline() { reset(); }
 
@@ -40,6 +41,15 @@ CaptureErrors OpusEncoderPipeline::init(ma_format inputFormat,
 
   opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(64000));
 
+  opus_int32 lookahead = 0;
+  if (opus_encoder_ctl(encoder_, OPUS_GET_LOOKAHEAD(&lookahead)) != OPUS_OK ||
+      lookahead < 0) {
+    lookahead = 0;
+  }
+  lookahead_ = static_cast<int>(lookahead);
+  frames_ = 0;
+  opusBuffer_.clear();
+
   needResample_ = (inputSampleRate_ != OUTPUT_SAMPLE_RATE);
   if (needResample_) {
     ma_resampler_config config = ma_resampler_config_init(
@@ -71,6 +81,7 @@ void OpusEncoderPipeline::push(const void *input, ma_uint32 frameCount) {
   if (!needResample_) {
     opusBuffer_.insert(opusBuffer_.end(), formatBuffer_.begin(),
                        formatBuffer_.end());
+    frames_ += frameCount;
   } else {
     ma_uint64 inputFrames = frameCount;
     ma_uint64 outputFrames = 0;
@@ -83,6 +94,7 @@ void OpusEncoderPipeline::push(const void *input, ma_uint32 frameCount) {
     resampleBuffer_.resize(outputFrames * channels_);
     opusBuffer_.insert(opusBuffer_.end(), resampleBuffer_.begin(),
                        resampleBuffer_.end());
+    frames_ += outputFrames;
   }
 
   encodeAvailableFrames();
@@ -104,13 +116,19 @@ void OpusEncoderPipeline::encodeAvailableFrames() {
   }
 }
 
-void OpusEncoderPipeline::flush() {
+void OpusEncoderPipeline::flush(int tailFrames) {
   if (encoder_ == nullptr) {
     return;
   }
 
   const int frameSize = opusFrameSize();
   const int frameSamples = frameSize * static_cast<int>(channels_);
+
+  if (tailFrames > 0) {
+    opusBuffer_.insert(opusBuffer_.end(),
+                       static_cast<size_t>(tailFrames) * channels_, 0);
+    encodeAvailableFrames();
+  }
 
   if (!opusBuffer_.empty()) {
     opusBuffer_.resize(frameSamples, 0);

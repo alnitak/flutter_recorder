@@ -37,13 +37,22 @@ bool Analyzer::isVisualizationEnabled() const {
   return m_running.load(std::memory_order_acquire);
 }
 
-void Analyzer::setSmoothing(float smooth) {
-  if (smooth < 0.0f) smooth = 0.0f;
-  if (smooth > 1.0f) smooth = 1.0f;
-  m_fftSmoothing.store(smooth, std::memory_order_relaxed);
+void Analyzer::setSmoothing(float decay, float attack) {
+  // A NaN would pass the clamps below, and once in the smoothed magnitudes it
+  // stays there until the visualization is enabled again.
+  if (!std::isfinite(decay) || !std::isfinite(attack)) return;
+  if (decay < 0.0f) decay = 0.0f;
+  if (decay > 1.0f) decay = 1.0f;
+  if (attack < 0.0f) attack = 0.0f;
+  if (attack > 1.0f) attack = 1.0f;
+  m_fftDecay.store(decay, std::memory_order_relaxed);
+  m_fftAttack.store(attack, std::memory_order_relaxed);
 }
 
 void Analyzer::setMinMaxDecibels(float minDecibels, float maxDecibels) {
+  // An infinite range turns every bin into NaN: its inverse is zero, and it
+  // multiplies an infinite distance from the minimum.
+  if (!std::isfinite(minDecibels) || !std::isfinite(maxDecibels)) return;
   if (minDecibels < maxDecibels) {
     m_minDecibels.store(minDecibels, std::memory_order_relaxed);
     m_maxDecibels.store(maxDecibels, std::memory_order_relaxed);
@@ -209,12 +218,13 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   }
 
   m_scratchConverted.reserve(8192);
-  m_scratchExtract.reserve(8192);
 
   m_writeIndex.store(0, std::memory_order_relaxed);
   m_readIndex.store(0, std::memory_order_relaxed);
   m_pingPongIndex.store(0, std::memory_order_relaxed);
   m_shouldStop.store(false, std::memory_order_relaxed);
+  m_dispatchInFlight.store(false, std::memory_order_relaxed);
+  m_serial.fetch_add(1, std::memory_order_relaxed);
   m_running.store(true, std::memory_order_release);
 
 #ifndef __EMSCRIPTEN__
@@ -322,7 +332,8 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
 #ifdef __EMSCRIPTEN__
   const size_t totalWritten = writeIdx + frames;
   if (totalWritten >= static_cast<size_t>(m_windowSize)) {
-    if (!m_dispatchInFlight.load(std::memory_order_relaxed)) {
+    // Not while the main thread still has the last window to read.
+    if (tryBeginDispatch()) {
       const size_t targetReadIdx = totalWritten - m_windowSize;
       const int pingPong = m_pingPongIndex.load(std::memory_order_relaxed);
       const int nextPingPong = 1 - pingPong;
@@ -393,52 +404,6 @@ void Analyzer::processWindow(size_t readIdx, int nextPingPong) {
   }
 }
 
-/*
-// Previous implementation using ad-hoc logarithmic scaling:
-void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
-  const int numBins = m_windowSize / 2;
-  const float norm = 2.0f / static_cast<float>(m_windowSize);
-  const float smooth = m_fftSmoothing.load(std::memory_order_relaxed);
-
-  // DC component (bin 0)
-  float dcMag = fabsf(m_fftOutput[channelIdx][0]) / static_cast<float>(m_windowSize);
-  float dcVal = 2.0f * log10f(dcMag * 4.0f + 1.0f);
-  if (dcVal > 1.0f) dcVal = 1.0f;
-  else if (dcVal < 0.001f) dcVal = 0.0f;
-
-  if (dcVal >= m_fftSmoothed[channelIdx][0]) {
-    m_fftSmoothed[channelIdx][0] = dcVal;
-  } else {
-    m_fftSmoothed[channelIdx][0] =
-        smooth * m_fftSmoothed[channelIdx][0] + (1.0f - smooth) * dcVal;
-  }
-  m_fftBuffers[channelIdx][pingPong][0] = m_fftSmoothed[channelIdx][0];
-
-  // Frequency bins 1 to numBins - 1
-  for (int k = 1; k < numBins; k++) {
-    const float real = m_fftOutput[channelIdx][2 * k];
-    const float imag = m_fftOutput[channelIdx][2 * k + 1];
-    const float mag = sqrtf(real * real + imag * imag) * norm;
-
-    // Frequency-dependent boost for high frequencies and logarithmic scaling
-    const float freqScaling = sqrtf(static_cast<float>(k + 1));
-    const float scaledMag = mag * freqScaling;
-    float val = 2.0f * log10f(scaledMag * 4.0f + 1.0f);
-
-    if (val > 1.0f) val = 1.0f;
-    else if (val < 0.001f) val = 0.0f;
-
-    if (val >= m_fftSmoothed[channelIdx][k]) {
-      m_fftSmoothed[channelIdx][k] = val;
-    } else {
-      m_fftSmoothed[channelIdx][k] =
-          smooth * m_fftSmoothed[channelIdx][k] + (1.0f - smooth) * val;
-    }
-    m_fftBuffers[channelIdx][pingPong][k] = m_fftSmoothed[channelIdx][k];
-  }
-}
-*/
-
 /// Computes FFT magnitudes normalized to [0.0, 1.0] conforming to the
 /// W3C Web Audio API specification for AnalyserNode:
 /// - FFT Windowing and Smoothing over Time:
@@ -451,6 +416,8 @@ void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
 ///    (for DC bin 0: |X[0]| = |real[0]| / N).
 /// 2. Temporal smoothing on linear magnitude:
 ///    X_smoothed[k] = tau * X_smoothed_prev[k] + (1 - tau) * |X[k]|
+///    where tau is the attack for a bin that rises and the decay for a bin
+///    that falls. The W3C smoothing has one tau: attack equal to decay.
 /// 3. Conversion to decibels:
 ///    dB[k] = 20 * log10(X_smoothed[k])
 /// 4. Linear scaling from [minDecibels, maxDecibels] to [0.0, 1.0]:
@@ -458,7 +425,8 @@ void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
 void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
   const int numBins = m_windowSize / 2;
   const float norm = 1.0f / static_cast<float>(m_windowSize);
-  const float smooth = m_fftSmoothing.load(std::memory_order_relaxed);
+  const float decay = m_fftDecay.load(std::memory_order_relaxed);
+  const float attack = m_fftAttack.load(std::memory_order_relaxed);
   const float minDb = m_minDecibels.load(std::memory_order_relaxed);
   const float maxDb = m_maxDecibels.load(std::memory_order_relaxed);
   const float range = maxDb - minDb;
@@ -468,10 +436,15 @@ void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
   // Any magnitude below or equal to minMag yields val = 0.0f.
   const float minMag = powf(10.0f, minDb / 20.0f);
 
+  // A bin that rises moves by the attack, a bin that falls by the decay.
+  auto smoothToward = [&](float prev, float mag) {
+    const float tau = mag > prev ? attack : decay;
+    return tau * prev + (1.0f - tau) * mag;
+  };
+
   // DC component (bin 0)
   const float dcMag = fabsf(m_fftOutput[channelIdx][0]) * norm;
-  m_fftSmoothed[channelIdx][0] =
-      smooth * m_fftSmoothed[channelIdx][0] + (1.0f - smooth) * dcMag;
+  m_fftSmoothed[channelIdx][0] = smoothToward(m_fftSmoothed[channelIdx][0], dcMag);
 
   const float dcSmoothed = m_fftSmoothed[channelIdx][0];
   if (dcSmoothed <= minMag) {
@@ -490,9 +463,8 @@ void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
     const float imag = m_fftOutput[channelIdx][2 * k + 1];
     const float mag = sqrtf(real * real + imag * imag) * norm;
 
-    // Temporal smoothing on linear magnitude (per W3C spec):
-    m_fftSmoothed[channelIdx][k] =
-        smooth * m_fftSmoothed[channelIdx][k] + (1.0f - smooth) * mag;
+    // Temporal smoothing on linear magnitude.
+    m_fftSmoothed[channelIdx][k] = smoothToward(m_fftSmoothed[channelIdx][k], mag);
 
     const float smoothedMag = m_fftSmoothed[channelIdx][k];
     if (smoothedMag <= minMag) {
@@ -508,13 +480,21 @@ void Analyzer::computeFftMagnitudes(int channelIdx, int pingPong) {
 }
 
 #ifdef __EMSCRIPTEN__
-static void dispatchVisualizationMainThread(int activeChannels, int wavePtrs, int waveSamples, int fftPtrs, int fftSamples) {
+static void dispatchVisualizationMainThread(int analyzer, int serial, int activeChannels, int wavePtrs, int waveSamples, int fftPtrs, int fftSamples) {
+  Analyzer &source = *reinterpret_cast<Analyzer *>(static_cast<uintptr_t>(analyzer));
+  // The visualization may have been disabled or enabled again while this was
+  // queued, and the buffers freed with it: deliver only to the run that sent
+  // it. Disabling happens on this thread too, so it cannot interleave with
+  // the read below.
+  if (!source.isRun(static_cast<uint32_t>(serial))) {
+    return;
+  }
   EM_ASM({
     if (typeof _wasmRecorderVisualizationCallback === 'function') {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   }, activeChannels, wavePtrs, waveSamples, fftPtrs, fftSamples);
-  Analyzer::instance().clearDispatchInFlight();
+  source.finishDispatch(static_cast<uint32_t>(serial));
 }
 #endif
 
@@ -530,17 +510,19 @@ void Analyzer::dispatchToDart(int pingPong) {
   const int fftSamples = (m_kind != VISUALIZATION_WAVE) ? (m_windowSize / 2) : 0;
 
 #ifdef __EMSCRIPTEN__
+  const int self = (int)(uintptr_t)this;
+  const int serial = static_cast<int>(m_serial.load(std::memory_order_relaxed));
 #ifdef MA_ENABLE_AUDIO_WORKLETS
   if (!emscripten_is_main_browser_thread()) {
     emscripten_audio_worklet_post_function_sig(
-        EMSCRIPTEN_AUDIO_MAIN_THREAD, (void *)dispatchVisualizationMainThread, "iiiii",
-        m_activeChannels, (int)(uintptr_t)m_wavePtrsExport, waveSamples,
+        EMSCRIPTEN_AUDIO_MAIN_THREAD, (void *)dispatchVisualizationMainThread, "iiiiiii",
+        self, serial, m_activeChannels, (int)(uintptr_t)m_wavePtrsExport, waveSamples,
         (int)(uintptr_t)m_fftPtrsExport, fftSamples);
     return;
   }
 #endif
-  dispatchVisualizationMainThread(m_activeChannels, (int)(uintptr_t)m_wavePtrsExport, waveSamples,
-                                  (int)(uintptr_t)m_fftPtrsExport, fftSamples);
+  dispatchVisualizationMainThread(self, serial, m_activeChannels, (int)(uintptr_t)m_wavePtrsExport,
+                                  waveSamples, (int)(uintptr_t)m_fftPtrsExport, fftSamples);
 #else
   dart_callbacks::InvocationPass pass;
   const uint64_t gen = m_callbackGeneration.load(std::memory_order_acquire);

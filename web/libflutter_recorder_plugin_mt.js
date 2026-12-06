@@ -983,16 +983,15 @@ function updateMemoryViews() {
   // need to do anything in updateMemoryViews.
   if (HEAP8?.buffer?.growable) return;
   var b = getMemoryBuffer();
-  Module["HEAP8"] = HEAP8 = new Int8Array(b);
-  Module["HEAP16"] = HEAP16 = new Int16Array(b);
+  HEAP8 = new Int8Array(b);
+  HEAP16 = new Int16Array(b);
   Module["HEAPU8"] = HEAPU8 = new Uint8Array(b);
-  Module["HEAPU16"] = HEAPU16 = new Uint16Array(b);
-  Module["HEAP32"] = HEAP32 = new Int32Array(b);
-  Module["HEAPU32"] = HEAPU32 = new Uint32Array(b);
+  HEAP32 = new Int32Array(b);
+  HEAPU32 = new Uint32Array(b);
   Module["HEAPF32"] = HEAPF32 = new Float32Array(b);
-  Module["HEAPF64"] = HEAPF64 = new Float64Array(b);
-  Module["HEAP64"] = HEAP64 = new BigInt64Array(b);
-  Module["HEAPU64"] = HEAPU64 = new BigUint64Array(b);
+  HEAPF64 = new Float64Array(b);
+  HEAP64 = new BigInt64Array(b);
+  HEAPU64 = new BigUint64Array(b);
 }
 
 // In non-standalone/normal mode, we create the memory here.
@@ -1269,25 +1268,11 @@ class ExitStatus {
   }
 }
 
-/** @type {!Int16Array} */ var HEAP16;
-
 /** @type {!Int32Array} */ var HEAP32;
-
-/** not-@type {!BigInt64Array} */ var HEAP64;
 
 /** @type {!Int8Array} */ var HEAP8;
 
-/** @type {!Float32Array} */ var HEAPF32;
-
-/** @type {!Float64Array} */ var HEAPF64;
-
-/** @type {!Uint16Array} */ var HEAPU16;
-
 /** @type {!Uint32Array} */ var HEAPU32;
-
-/** not-@type {!BigUint64Array} */ var HEAPU64;
-
-/** @type {!Uint8Array} */ var HEAPU8;
 
 var terminateWorker = worker => {
   worker.terminate();
@@ -1415,6 +1400,10 @@ var stackSave = () => _emscripten_stack_get_current();
 var stackRestore = val => __emscripten_stack_restore(val);
 
 var stackAlloc = sz => __emscripten_stack_alloc(sz);
+
+/** @type {!Float64Array} */ var HEAPF64;
+
+/** not-@type {!BigInt64Array} */ var HEAP64;
 
 /** @type{function(number, (number|boolean), ...number)} */ var proxyToMainThread = (funcIndex, emAsmAddr, proxyMode, ...callArgs) => {
   // EM_ASM proxying is done by passing a pointer to the address of the EM_ASM
@@ -1877,41 +1866,6 @@ function establishStackSpace(pthread_ptr) {
   writeStackCookie();
 }
 
-/**
-   * @param {number} ptr
-   * @param {string} type
-   */ function getValue(ptr, type = "i8") {
-  if (type.endsWith("*")) type = "*";
-  switch (type) {
-   case "i1":
-    return (growMemViews(), HEAP8)[ptr];
-
-   case "i8":
-    return (growMemViews(), HEAP8)[ptr];
-
-   case "i16":
-    return (growMemViews(), HEAP16)[((ptr) >> 1)];
-
-   case "i32":
-    return (growMemViews(), HEAP32)[((ptr) >> 2)];
-
-   case "i64":
-    return (growMemViews(), HEAP64)[((ptr) >> 3)];
-
-   case "float":
-    return (growMemViews(), HEAPF32)[((ptr) >> 2)];
-
-   case "double":
-    return (growMemViews(), HEAPF64)[((ptr) >> 3)];
-
-   case "*":
-    return (growMemViews(), HEAPU32)[((ptr) >> 2)];
-
-   default:
-    abort(`invalid type for getValue: ${type}`);
-  }
-}
-
 var invokeEntryPoint = (ptr, arg) => {
   // An old thread on this worker may have been canceled without returning the
   // `runtimeKeepaliveCounter` to zero. Reset it now so the new thread won't
@@ -1951,50 +1905,6 @@ var invokeEntryPoint = (ptr, arg) => {
 var noExitRuntime = true;
 
 var registerTLSInit = tlsInitFunc => PThread.tlsInitFunctions.push(tlsInitFunc);
-
-/**
-   * @param {number} ptr
-   * @param {number} value
-   * @param {string} type
-   */ function setValue(ptr, value, type = "i8") {
-  if (type.endsWith("*")) type = "*";
-  switch (type) {
-   case "i1":
-    (growMemViews(), HEAP8)[ptr] = value;
-    break;
-
-   case "i8":
-    (growMemViews(), HEAP8)[ptr] = value;
-    break;
-
-   case "i16":
-    (growMemViews(), HEAP16)[((ptr) >> 1)] = value;
-    break;
-
-   case "i32":
-    (growMemViews(), HEAP32)[((ptr) >> 2)] = value;
-    break;
-
-   case "i64":
-    (growMemViews(), HEAP64)[((ptr) >> 3)] = BigInt(value);
-    break;
-
-   case "float":
-    (growMemViews(), HEAPF32)[((ptr) >> 2)] = value;
-    break;
-
-   case "double":
-    (growMemViews(), HEAPF64)[((ptr) >> 3)] = value;
-    break;
-
-   case "*":
-    (growMemViews(), HEAPU32)[((ptr) >> 2)] = value;
-    break;
-
-   default:
-    abort(`invalid type for setValue: ${type}`);
-  }
-}
 
 var warnOnce = text => {
   warnOnce.shown ||= {};
@@ -2073,6 +1983,8 @@ var UTF8Decoder = globalThis.TextDecoder && new TextDecoder;
   }
   return str;
 };
+
+/** @type {!Uint8Array} */ var HEAPU8;
 
 /**
    * Given a pointer 'ptr' to a null-terminated UTF8-encoded string in the
@@ -2229,6 +2141,10 @@ var _emAudioDispatchProcessorCallback = e => {
   var wasmCall = data["_wsc"];
   wasmCall && getWasmTableEntry(wasmCall)(...data.args);
 };
+
+/** @type {!Float32Array} */ var HEAPF32;
+
+/** not-@type {!BigUint64Array} */ var HEAPU64;
 
 var __emscripten_create_audio_worklet = (wwID, contextHandle, stackLowestAddress, stackSize, pthreadPtr, callback, userData) => {
   emAudioExpectContext(contextHandle, "_emscripten_create_audio_worklet");
@@ -3235,6 +3151,87 @@ var stringToUTF8OnStack = str => {
    * @param {Object=} opts
    */ var cwrap = (ident, returnType, argTypes, opts) => (...args) => ccall(ident, returnType, argTypes, args, opts);
 
+/** @type {!Int16Array} */ var HEAP16;
+
+/**
+   * @param {number} ptr
+   * @param {number} value
+   * @param {string} type
+   */ function setValue(ptr, value, type = "i8") {
+  if (type.endsWith("*")) type = "*";
+  switch (type) {
+   case "i1":
+    (growMemViews(), HEAP8)[ptr] = value;
+    break;
+
+   case "i8":
+    (growMemViews(), HEAP8)[ptr] = value;
+    break;
+
+   case "i16":
+    (growMemViews(), HEAP16)[((ptr) >> 1)] = value;
+    break;
+
+   case "i32":
+    (growMemViews(), HEAP32)[((ptr) >> 2)] = value;
+    break;
+
+   case "i64":
+    (growMemViews(), HEAP64)[((ptr) >> 3)] = BigInt(value);
+    break;
+
+   case "float":
+    (growMemViews(), HEAPF32)[((ptr) >> 2)] = value;
+    break;
+
+   case "double":
+    (growMemViews(), HEAPF64)[((ptr) >> 3)] = value;
+    break;
+
+   case "*":
+    (growMemViews(), HEAPU32)[((ptr) >> 2)] = value;
+    break;
+
+   default:
+    abort(`invalid type for setValue: ${type}`);
+  }
+}
+
+/**
+   * @param {number} ptr
+   * @param {string} type
+   */ function getValue(ptr, type = "i8") {
+  if (type.endsWith("*")) type = "*";
+  switch (type) {
+   case "i1":
+    return (growMemViews(), HEAP8)[ptr];
+
+   case "i8":
+    return (growMemViews(), HEAP8)[ptr];
+
+   case "i16":
+    return (growMemViews(), HEAP16)[((ptr) >> 1)];
+
+   case "i32":
+    return (growMemViews(), HEAP32)[((ptr) >> 2)];
+
+   case "i64":
+    return (growMemViews(), HEAP64)[((ptr) >> 3)];
+
+   case "float":
+    return (growMemViews(), HEAPF32)[((ptr) >> 2)];
+
+   case "double":
+    return (growMemViews(), HEAPF64)[((ptr) >> 3)];
+
+   case "*":
+    return (growMemViews(), HEAPU32)[((ptr) >> 2)];
+
+   default:
+    abort(`invalid type for getValue: ${type}`);
+  }
+}
+
 PThread.init();
 
 // End JS library code
@@ -3290,294 +3287,18 @@ Module["getValue"] = getValue;
 
 Module["UTF8ToString"] = UTF8ToString;
 
-// End runtime exports
-// Begin JS library exports
-Module["ExitStatus"] = ExitStatus;
-
-Module["HEAP16"] = (growMemViews(), HEAP16);
-
-Module["HEAP32"] = (growMemViews(), HEAP32);
-
-Module["HEAP64"] = (growMemViews(), HEAP64);
-
-Module["HEAP8"] = (growMemViews(), HEAP8);
-
-Module["HEAPF32"] = (growMemViews(), HEAPF32);
-
-Module["HEAPF64"] = (growMemViews(), HEAPF64);
-
-Module["HEAPU16"] = (growMemViews(), HEAPU16);
-
-Module["HEAPU32"] = (growMemViews(), HEAPU32);
-
-Module["HEAPU64"] = (growMemViews(), HEAPU64);
-
-Module["HEAPU8"] = (growMemViews(), HEAPU8);
-
-Module["PThread"] = PThread;
-
-Module["terminateWorker"] = terminateWorker;
-
-Module["cleanupThread"] = cleanupThread;
-
-Module["addOnPreRun"] = addOnPreRun;
-
-Module["onPreRuns"] = onPreRuns;
-
-Module["callRuntimeCallbacks"] = callRuntimeCallbacks;
-
-Module["addRunDependency"] = addRunDependency;
-
-Module["runDependencies"] = runDependencies;
-
-Module["resolveRunDependencies"] = resolveRunDependencies;
-
-Module["dependenciesPromise"] = dependenciesPromise;
-
-Module["removeRunDependency"] = removeRunDependency;
-
-Module["dependenciesPromiseResolve"] = dependenciesPromiseResolve;
-
-Module["runDependencyTracking"] = runDependencyTracking;
-
-Module["runDependencyWatcher"] = runDependencyWatcher;
-
-Module["spawnThread"] = spawnThread;
-
-Module["_exit"] = _exit;
-
-Module["exitJS"] = exitJS;
-
-Module["_proc_exit"] = _proc_exit;
-
-Module["keepRuntimeAlive"] = keepRuntimeAlive;
-
-Module["runtimeKeepaliveCounter"] = runtimeKeepaliveCounter;
-
-Module["proxyToMainThread"] = proxyToMainThread;
-
-Module["stackSave"] = stackSave;
-
-Module["stackRestore"] = stackRestore;
-
-Module["stackAlloc"] = stackAlloc;
-
-Module["exitOnMainThread"] = exitOnMainThread;
-
-Module["waitAsyncPolyfilled"] = waitAsyncPolyfilled;
-
-Module["ptrToString"] = ptrToString;
-
-Module["_wasmWorkerInitializeRuntime"] = _wasmWorkerInitializeRuntime;
-
-Module["_wasmWorkerDelayedMessageQueue"] = _wasmWorkerDelayedMessageQueue;
-
-Module["_wasmWorkerRunPostMessage"] = _wasmWorkerRunPostMessage;
-
-Module["callUserCallback"] = callUserCallback;
-
-Module["handleException"] = handleException;
-
-Module["maybeExit"] = maybeExit;
-
-Module["getWasmTableEntry"] = getWasmTableEntry;
-
-Module["wasmTableMirror"] = wasmTableMirror;
-
-Module["_wasmWorkerAppendToQueue"] = _wasmWorkerAppendToQueue;
-
-Module["alignMemory"] = alignMemory;
-
-Module["addOnPostRun"] = addOnPostRun;
-
-Module["onPostRuns"] = onPostRuns;
-
-Module["dynCall"] = dynCall;
-
-Module["dynCallLegacy"] = dynCallLegacy;
-
-Module["dynCalls"] = dynCalls;
-
-Module["establishStackSpace"] = establishStackSpace;
-
-Module["getValue"] = getValue;
-
-Module["invokeEntryPoint"] = invokeEntryPoint;
-
-Module["noExitRuntime"] = noExitRuntime;
-
-Module["registerTLSInit"] = registerTLSInit;
-
-Module["setValue"] = setValue;
-
-Module["warnOnce"] = warnOnce;
-
-Module["wasmMemory"] = wasmMemory;
-
-Module["___assert_fail"] = ___assert_fail;
-
-Module["UTF8ToString"] = UTF8ToString;
-
-Module["UTF8ArrayToString"] = UTF8ArrayToString;
-
-Module["UTF8Decoder"] = UTF8Decoder;
-
-Module["findStringEnd"] = findStringEnd;
-
-Module["___cxa_throw"] = ___cxa_throw;
-
-Module["ExceptionInfo"] = ExceptionInfo;
-
-Module["uncaughtExceptionCount"] = uncaughtExceptionCount;
-
-Module["__Unwind_RaiseException"] = __Unwind_RaiseException;
-
-Module["___pthread_create_js"] = ___pthread_create_js;
-
-Module["pthreadCreateProxied"] = pthreadCreateProxied;
-
-Module["_emscripten_has_threading_support"] = _emscripten_has_threading_support;
-
-Module["__abort_js"] = __abort_js;
-
-Module["__emscripten_create_audio_worklet"] = __emscripten_create_audio_worklet;
-
-Module["_emAudioDispatchProcessorCallback"] = _emAudioDispatchProcessorCallback;
-
-Module["_emAudioExpectHandle"] = _emAudioExpectHandle;
-
-Module["emAudioExpectNode"] = emAudioExpectNode;
-
-Module["emAudioExpectContext"] = emAudioExpectContext;
-
-Module["emAudioExpectNodeOrContext"] = emAudioExpectNodeOrContext;
-
-Module["__emscripten_init_main_thread_js"] = __emscripten_init_main_thread_js;
-
-Module["__emscripten_notify_mailbox_postmessage"] = __emscripten_notify_mailbox_postmessage;
-
-Module["checkMailbox"] = checkMailbox;
-
-Module["__emscripten_thread_mailbox_await"] = __emscripten_thread_mailbox_await;
-
-Module["__emscripten_receive_on_main_thread_js"] = __emscripten_receive_on_main_thread_js;
-
-Module["proxiedJSCallArgs"] = proxiedJSCallArgs;
-
-Module["__emscripten_thread_cleanup"] = __emscripten_thread_cleanup;
-
-Module["__emscripten_thread_set_strongref"] = __emscripten_thread_set_strongref;
-
-Module["_clock_time_get"] = _clock_time_get;
-
-Module["_emscripten_get_now"] = _emscripten_get_now;
-
-Module["_emscripten_date_now"] = _emscripten_date_now;
-
-Module["nowIsMonotonic"] = nowIsMonotonic;
-
-Module["checkWasiClock"] = checkWasiClock;
-
-Module["bigintToI53Checked"] = bigintToI53Checked;
-
-Module["INT53_MAX"] = INT53_MAX;
-
-Module["INT53_MIN"] = INT53_MIN;
-
-Module["_emscripten_asm_const_int"] = _emscripten_asm_const_int;
-
-Module["runEmAsmFunction"] = runEmAsmFunction;
-
-Module["readEmAsmArgs"] = readEmAsmArgs;
-
-Module["readEmAsmArgsArray"] = readEmAsmArgsArray;
-
-Module["_emscripten_audio_context_quantum_size"] = _emscripten_audio_context_quantum_size;
-
-Module["emscriptenGetContextQuantumSize"] = emscriptenGetContextQuantumSize;
-
-Module["_emscripten_audio_worklet_post_function_sig"] = _emscripten_audio_worklet_post_function_sig;
-
-Module["emAudioWorkletPostFunction"] = emAudioWorkletPostFunction;
-
-Module["_emscripten_audio_worklet_post_function_vii"] = _emscripten_audio_worklet_post_function_vii;
-
-Module["emscripten_audio_worklet_post_function_2"] = emscripten_audio_worklet_post_function_2;
-
-Module["_emscripten_audio_worklet_post_function_viii"] = _emscripten_audio_worklet_post_function_viii;
-
-Module["emscripten_audio_worklet_post_function_3"] = emscripten_audio_worklet_post_function_3;
-
-Module["_emscripten_check_blocking_allowed"] = _emscripten_check_blocking_allowed;
-
-Module["_emscripten_create_audio_context"] = _emscripten_create_audio_context;
-
-Module["emscriptenRegisterAudioObject"] = emscriptenRegisterAudioObject;
-
-Module["emAudio"] = emAudio;
-
-Module["emAudioCounter"] = emAudioCounter;
-
-Module["emscriptenGetAudioObject"] = emscriptenGetAudioObject;
-
-Module["_emscripten_create_wasm_audio_worklet_node"] = _emscripten_create_wasm_audio_worklet_node;
-
-Module["_emscripten_create_wasm_audio_worklet_processor_async"] = _emscripten_create_wasm_audio_worklet_processor_async;
-
-Module["_emscripten_destroy_audio_context"] = _emscripten_destroy_audio_context;
-
-Module["_emscripten_destroy_web_audio_node"] = _emscripten_destroy_web_audio_node;
-
-Module["_emscripten_exit_with_live_runtime"] = _emscripten_exit_with_live_runtime;
-
-Module["runtimeKeepalivePush"] = runtimeKeepalivePush;
-
-Module["_emscripten_resize_heap"] = _emscripten_resize_heap;
-
-Module["getHeapMax"] = getHeapMax;
-
-Module["growMemory"] = growMemory;
-
-Module["_emscripten_sleep"] = _emscripten_sleep;
-
-Module["_fd_close"] = _fd_close;
-
-Module["SYSCALLS"] = SYSCALLS;
-
-Module["_fd_seek"] = _fd_seek;
-
-Module["_fd_write"] = _fd_write;
-
-Module["flush_NO_FILESYSTEM"] = flush_NO_FILESYSTEM;
-
-Module["printChar"] = printChar;
-
-Module["printCharBuffers"] = printCharBuffers;
-
 Module["Asyncify"] = Asyncify;
 
-Module["runAndAbortIfError"] = runAndAbortIfError;
+var missingLibrarySymbols = [ "writeI53ToI64", "writeI53ToI64Clamped", "writeI53ToI64Signaling", "writeI53ToU64Clamped", "writeI53ToU64Signaling", "readI53FromI64", "readI53FromU64", "convertI32PairToI53", "convertI32PairToI53Checked", "convertU32PairToI53", "getTempRet0", "setTempRet0", "zeroMemory", "withStackSave", "strError", "inetPton4", "inetNtop4", "inetPton6", "inetNtop6", "readSockaddr", "writeSockaddr", "runMainThreadEmAsm", "jstoi_q", "getExecutableName", "autoResumeAudioContext", "getDynCaller", "asyncLoad", "asmjsMangle", "mmapAlloc", "HandleAllocator", "getUniqueRunDependency", "addOnInit", "addOnPostCtor", "addOnPreMain", "addOnExit", "STACK_SIZE", "STACK_ALIGN", "POINTER_SIZE", "ASSERTIONS", "convertJsFunctionToWasm", "getEmptyTableSlot", "updateTableMap", "getFunctionAddress", "addFunction", "removeFunction", "intArrayFromString", "intArrayToString", "AsciiToString", "stringToAscii", "UTF16ToString", "stringToUTF16", "lengthBytesUTF16", "UTF32ToString", "stringToUTF32", "lengthBytesUTF32", "stringToNewUTF8", "registerKeyEventCallback", "maybeCStringToJsString", "findEventTarget", "getBoundingClientRect", "fillMouseEventData", "registerMouseEventCallback", "registerWheelEventCallback", "registerUiEventCallback", "registerFocusEventCallback", "fillDeviceOrientationEventData", "registerDeviceOrientationEventCallback", "fillDeviceMotionEventData", "registerDeviceMotionEventCallback", "screenOrientation", "fillOrientationChangeEventData", "registerOrientationChangeEventCallback", "fillFullscreenChangeEventData", "registerFullscreenChangeEventCallback", "callCanvasResizedCallback", "JSEvents_requestFullscreen", "JSEvents_resizeCanvasForFullscreen", "registerRestoreOldStyle", "hideEverythingExceptGivenElement", "restoreHiddenElements", "setLetterbox", "currentFullscreenStrategy", "softFullscreenResizeWebGLRenderTarget", "doRequestFullscreen", "fillPointerlockChangeEventData", "registerPointerlockChangeEventCallback", "registerPointerlockErrorEventCallback", "requestPointerLock", "fillVisibilityChangeEventData", "registerVisibilityChangeEventCallback", "registerTouchEventCallback", "fillGamepadEventData", "registerGamepadEventCallback", "registerBeforeUnloadEventCallback", "fillBatteryEventData", "registerBatteryEventCallback", "setCanvasElementSizeCallingThread", "setCanvasElementSizeMainThread", "setCanvasElementSize", "getCanvasSizeCallingThread", "getCanvasSizeMainThread", "getCanvasElementSize", "jsStackTrace", "getCallstack", "convertPCtoSourceLocation", "getEnvStrings", "wasiRightsToMuslOFlags", "wasiOFlagsToMuslOFlags", "initRandomFill", "randomFill", "safeSetTimeout", "setImmediateWrapped", "safeRequestAnimationFrame", "clearImmediateWrapped", "registerPostMainLoop", "registerPreMainLoop", "getPromise", "makePromise", "addPromise", "idsToPromises", "makePromiseCallback", "findMatchingCatch", "incrementUncaughtExceptionCount", "decrementUncaughtExceptionCount", "Browser_asyncPrepareDataCounter", "isLeapYear", "ydayFromDate", "arraySum", "addDays", "getSocketFromFD", "getSocketAddress", "FS_createPreloadedFile", "FS_preloadFile", "FS_modeStringToFlags", "FS_getMode", "FS_fileDataToTypedArray", "FS_stdin_getChar", "FS_mkdirTree", "_setNetworkCallback", "heapObjectForWebGLType", "toTypedArrayIndex", "webgl_enable_ANGLE_instanced_arrays", "webgl_enable_OES_vertex_array_object", "webgl_enable_WEBGL_draw_buffers", "webgl_enable_WEBGL_multi_draw", "webgl_enable_EXT_polygon_offset_clamp", "webgl_enable_EXT_clip_control", "webgl_enable_WEBGL_polygon_mode", "emscriptenWebGLGet", "computeUnpackAlignedImageSize", "colorChannelsInGlTextureFormat", "emscriptenWebGLGetTexPixelData", "emscriptenWebGLGetUniform", "webglGetProgramUniformLocation", "webglGetUniformLocation", "webglPrepareUniformLocationsBeforeFirstUse", "webglGetLeftBracePos", "emscriptenWebGLGetVertexAttrib", "__glGetActiveAttribOrUniform", "writeGLArray", "emscripten_webgl_destroy_context_before_on_calling_thread", "registerWebGlEventCallback", "writeStringToMemory", "writeAsciiToMemory", "allocateUTF8", "allocateUTF8OnStack", "demangle", "stackTrace", "getNativeTypeSize", "_wasmWorkerPostFunction1", "_wasmWorkerPostFunction2", "_wasmWorkerPostFunction3", "emscripten_audio_worklet_post_function_1" ];
 
-Module["createNamedFunction"] = createNamedFunction;
+missingLibrarySymbols.forEach(missingLibrarySymbol);
 
-Module["runtimeKeepalivePop"] = runtimeKeepalivePop;
+var unexportedSymbols = [ "run", "out", "err", "callMain", "abort", "wasmExports", "writeStackCookie", "checkStackCookie", "INT53_MAX", "INT53_MIN", "bigintToI53Checked", "HEAP8", "HEAP16", "HEAPU16", "HEAP32", "HEAPU32", "HEAPF64", "HEAP64", "HEAPU64", "stackSave", "stackRestore", "stackAlloc", "createNamedFunction", "ptrToString", "exitJS", "getHeapMax", "growMemory", "ENV", "ERRNO_CODES", "DNS", "Protocols", "Sockets", "timers", "warnOnce", "readEmAsmArgsArray", "readEmAsmArgs", "runEmAsmFunction", "dynCallLegacy", "dynCall", "handleException", "keepRuntimeAlive", "runtimeKeepalivePush", "runtimeKeepalivePop", "callUserCallback", "maybeExit", "alignMemory", "wasmTable", "wasmMemory", "noExitRuntime", "addRunDependency", "removeRunDependency", "addOnPreRun", "addOnPostRun", "freeTableIndexes", "functionsInTableMap", "PATH", "PATH_FS", "UTF8Decoder", "UTF8ArrayToString", "stringToUTF8Array", "stringToUTF8", "lengthBytesUTF8", "UTF16Decoder", "stringToUTF8OnStack", "writeArrayToMemory", "JSEvents", "specialHTMLTargets", "findCanvasEventTarget", "restoreOldWindowedStyle", "UNWIND_CACHE", "ExitStatus", "checkWasiClock", "flush_NO_FILESYSTEM", "emSetImmediate", "emClearImmediate_deps", "emClearImmediate", "promiseMap", "uncaughtExceptionCount", "exceptionCaught", "ExceptionInfo", "Browser", "requestFullscreen", "setCanvasSize", "getUserMedia", "createContext", "getPreloadedImageData__data", "wget", "MONTH_DAYS_REGULAR", "MONTH_DAYS_LEAP", "MONTH_DAYS_REGULAR_CUMULATIVE", "MONTH_DAYS_LEAP_CUMULATIVE", "SYSCALLS", "preloadPlugins", "FS_stdin_getChar_buffer", "FS_unlink", "FS_createPath", "FS_createDevice", "FS_readFile", "FS", "FS_root", "FS_mounts", "FS_devices", "FS_streams", "FS_nextInode", "FS_nameTable", "FS_currentPath", "FS_initialized", "FS_ignorePermissions", "FS_filesystems", "FS_syncFSRequests", "FS_lookupPath", "FS_getPath", "FS_hashName", "FS_hashAddNode", "FS_hashRemoveNode", "FS_lookupNode", "FS_createNode", "FS_destroyNode", "FS_isRoot", "FS_isMountpoint", "FS_isFile", "FS_isDir", "FS_isLink", "FS_isChrdev", "FS_isBlkdev", "FS_isFIFO", "FS_isSocket", "FS_flagsToPermissionString", "FS_nodePermissions", "FS_mayLookup", "FS_mayCreate", "FS_mayDelete", "FS_mayOpen", "FS_checkOpExists", "FS_nextfd", "FS_getStreamChecked", "FS_getStream", "FS_createStream", "FS_closeStream", "FS_dupStream", "FS_doSetAttr", "FS_chrdev_stream_ops", "FS_major", "FS_minor", "FS_makedev", "FS_registerDevice", "FS_getDevice", "FS_getMounts", "FS_syncfs", "FS_mount", "FS_unmount", "FS_lookup", "FS_mknod", "FS_statfs", "FS_statfsStream", "FS_statfsNode", "FS_create", "FS_mkdir", "FS_mkdev", "FS_symlink", "FS_link", "FS_rename", "FS_rmdir", "FS_readdir", "FS_readlink", "FS_stat", "FS_fstat", "FS_lstat", "FS_doChmod", "FS_chmod", "FS_lchmod", "FS_fchmod", "FS_doChown", "FS_chown", "FS_lchown", "FS_fchown", "FS_doTruncate", "FS_truncate", "FS_ftruncate", "FS_utime", "FS_open", "FS_close", "FS_isClosed", "FS_llseek", "FS_read", "FS_write", "FS_mmap", "FS_msync", "FS_ioctl", "FS_writeFile", "FS_cwd", "FS_chdir", "FS_createDefaultDirectories", "FS_createDefaultDevices", "FS_createSpecialDirectories", "FS_createStandardStreams", "FS_staticInit", "FS_init", "FS_quit", "FS_findObject", "FS_analyzePath", "FS_createFile", "FS_createDataFile", "FS_forceLoadFile", "FS_createLazyFile", "MEMFS", "TTY", "PIPEFS", "SOCKFS", "tempFixedLengthArray", "miniTempWebGLFloatBuffers", "miniTempWebGLIntBuffers", "GL", "AL", "GLUT", "EGL", "GLEW", "IDBStore", "runAndAbortIfError", "Fibers", "SDL", "SDL_gfx", "waitAsyncPolyfilled", "print", "printErr", "jstoi_s", "PThread", "terminateWorker", "cleanupThread", "registerTLSInit", "spawnThread", "exitOnMainThread", "proxyToMainThread", "proxiedJSCallArgs", "invokeEntryPoint", "checkMailbox", "_wasmWorkers", "_wasmWorkerDelayedMessageQueue", "_wasmWorkerAppendToQueue", "_wasmWorkerRunPostMessage", "_wasmWorkerInitializeRuntime", "emAudio", "emAudioCounter", "emscriptenRegisterAudioObject", "emAudioExpectNodeOrContext_internal", "emAudioExpectNodeOrContext", "emscriptenDestroyAudioContext", "emscriptenGetAudioObject", "emscriptenGetContextQuantumSize", "_emAudioDispatchProcessorCallback", "emscripten_audio_worklet_post_function_2", "emscripten_audio_worklet_post_function_3" ];
 
-Module["ccall"] = ccall;
+unexportedSymbols.forEach(unexportedRuntimeSymbol);
 
-Module["getCFunc"] = getCFunc;
-
-Module["writeArrayToMemory"] = writeArrayToMemory;
-
-Module["stringToUTF8OnStack"] = stringToUTF8OnStack;
-
-Module["lengthBytesUTF8"] = lengthBytesUTF8;
-
-Module["stringToUTF8"] = stringToUTF8;
-
-Module["stringToUTF8Array"] = stringToUTF8Array;
-
-Module["cwrap"] = cwrap;
-
+// End runtime exports
+// Begin JS library exports
 // End JS library exports
 // end include: postlibrary.js
 // proxiedFunctionTable specifies the list of functions that can be called
@@ -3617,37 +3338,44 @@ function checkIncomingModuleAPI() {
 }
 
 var ASM_CONSTS = {
-  89868: ($0, $1, $2, $3, $4) => {
+  91020: ($0, $1, $2, $3, $4) => {
     if (typeof _wasmRecorderVisualizationCallback === "function") {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   },
-  89994: ($0, $1, $2) => {
-    const data = new Uint8Array((growMemViews(), HEAPU8).subarray($0, $0 + $1));
-    const blob = new Blob([ data ], {
-      type: "audio/wav"
+  91146: ($0, $1, $2, $3, $4, $5) => {
+    const mimeType = UTF8ToString($3);
+    const blob = new Blob([ new Uint8Array((growMemViews(), HEAPU8).subarray($0, $0 + $1)) ], {
+      type: mimeType
     });
-    const name = UTF8ToString($2) || "output.wav";
-    if (window.showSaveFilePicker) {
-      window.showSaveFilePicker({
-        suggestedName: name,
-        types: [ {
-          description: "Audio WAV file",
-          accept: {
-            "audio/wav": [ ".wav" ]
-          }
-        } ]
-      }).then(handle => handle.createWritable()).then(writable => writable.write(blob)).then(() => writable.close()).catch(err => console.error("Error saving WAV file:", err));
-    } else {
+    const name = UTF8ToString($2);
+    const download = () => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = name;
       link.click();
       URL.revokeObjectURL(url);
+    };
+    if (!window.showSaveFilePicker) {
+      download();
+      return;
     }
+    window.showSaveFilePicker({
+      suggestedName: name,
+      types: [ {
+        description: UTF8ToString($4),
+        accept: {
+          [mimeType]: UTF8ToString($5).split(",")
+        }
+      } ]
+    }).then(handle => handle.createWritable()).then(writable => writable.write(blob).then(() => writable.close())).catch(err => {
+      if (err && err.name === "AbortError") return;
+      console.warn("flutter_recorder: the save picker failed, the file is downloaded.", err);
+      download();
+    });
   },
-  90664: () => {
+  91975: () => {
     if (!RecorderModule.wasmWorker) {
       var workerUri = "assets/packages/flutter_recorder/web/worker.dart.js";
       RecorderModule.wasmWorker = new Worker(workerUri);
@@ -3656,7 +3384,7 @@ var ASM_CONSTS = {
       console.log("EM_ASM web worker already created!");
     }
   },
-  90978: ($0, $1, $2) => {
+  92289: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -3667,7 +3395,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  91164: ($0, $1, $2) => {
+  92475: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       const audioDataArray = new Uint8Array(RecorderModule.HEAPU8.subarray($1, $1 + $2));
       RecorderModule.wasmWorker.postMessage({
@@ -3678,7 +3406,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  91427: ($0, $1) => {
+  92738: ($0, $1) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -3688,22 +3416,22 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  91594: ($0, $1, $2, $3, $4) => {
+  92905: ($0, $1, $2, $3, $4) => {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
-    if (typeof (window.miniaudio) === "undefined") {
-      window.miniaudio = {
+    if (typeof (window.flutter_recorder_miniaudio) === "undefined") {
+      window.flutter_recorder_miniaudio = {
         referenceCount: 0
       };
-      window.miniaudio.device_type = {};
-      window.miniaudio.device_type.playback = $0;
-      window.miniaudio.device_type.capture = $1;
-      window.miniaudio.device_type.duplex = $2;
-      window.miniaudio.device_state = {};
-      window.miniaudio.device_state.stopped = $3;
-      window.miniaudio.device_state.started = $4;
-      let miniaudio = window.miniaudio;
+      window.flutter_recorder_miniaudio.device_type = {};
+      window.flutter_recorder_miniaudio.device_type.playback = $0;
+      window.flutter_recorder_miniaudio.device_type.capture = $1;
+      window.flutter_recorder_miniaudio.device_type.duplex = $2;
+      window.flutter_recorder_miniaudio.device_state = {};
+      window.flutter_recorder_miniaudio.device_state.stopped = $3;
+      window.flutter_recorder_miniaudio.device_state.started = $4;
+      let miniaudio = window.flutter_recorder_miniaudio;
       miniaudio.devices = [];
       miniaudio.track_device = function(device) {
         for (var iDevice = 0; iDevice < miniaudio.devices.length; ++iDevice) {
@@ -3757,22 +3485,22 @@ var ASM_CONSTS = {
         document.addEventListener(event_type, miniaudio.unlock, true);
       });
     }
-    window.miniaudio.referenceCount += 1;
+    window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
-  93772: () => {
-    if (typeof (window.miniaudio) !== "undefined") {
-      window.miniaudio.unlock_event_types.map(function(event_type) {
-        document.removeEventListener(event_type, window.miniaudio.unlock, true);
+  95083: () => {
+    if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
+      window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
+        document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
       });
-      window.miniaudio.referenceCount -= 1;
-      if (window.miniaudio.referenceCount === 0) {
-        delete window.miniaudio;
+      window.flutter_recorder_miniaudio.referenceCount -= 1;
+      if (window.flutter_recorder_miniaudio.referenceCount === 0) {
+        delete window.flutter_recorder_miniaudio;
       }
     }
   },
-  94076: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
-  94180: () => {
+  95387: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
+  95491: () => {
     try {
       var temp = new (window.AudioContext || window.webkitAudioContext);
       var sampleRate = temp.sampleRate;
@@ -3782,12 +3510,12 @@ var ASM_CONSTS = {
       return 0;
     }
   },
-  94351: ($0, $1) => window.miniaudio.track_device({
+  95662: ($0, $1) => window.flutter_recorder_miniaudio.track_device({
     webaudio: emscriptenGetAudioObject($0),
     state: 1,
     pDevice: $1
   }),
-  94460: ($0, $1) => {
+  95771: ($0, $1) => {
     var getUserMediaResult = 0;
     var audioWorklet = emscriptenGetAudioObject($0);
     var audioContext = emscriptenGetAudioObject($1);
@@ -3805,57 +3533,33 @@ var ASM_CONSTS = {
     });
     return getUserMediaResult;
   },
-  95022: ($0, $1) => {
+  96333: ($0, $1) => {
     var audioWorklet = emscriptenGetAudioObject($0);
     var audioContext = emscriptenGetAudioObject($1);
     audioWorklet.connect(audioContext.destination);
     return 0;
   },
-  95182: $0 => emscriptenGetAudioObject($0).sampleRate,
-  95234: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  96493: $0 => emscriptenGetAudioObject($0).sampleRate,
+  96545: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.streamNode !== undefined) {
       device.streamNode.disconnect();
       device.streamNode = undefined;
     }
     device.pDevice = undefined;
   },
-  95425: $0 => {
-    window.miniaudio.untrack_device_by_index($0);
+  96736: $0 => {
+    window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
-  95475: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  96786: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
-    device.state = window.miniaudio.device_state.started;
+    device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
-  95614: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+  96925: $0 => {
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
-    device.state = window.miniaudio.device_state.stopped;
-  },
-  95754: ($0, $1, $2) => {
-    const data = new Uint8Array((growMemViews(), HEAPU8).subarray($0, $0 + $1));
-    const blob = new Blob([ data ], {
-      type: "audio/ogg"
-    });
-    if (window.showSaveFilePicker) {
-      window.showSaveFilePicker({
-        suggestedName: UTF8ToString($2) || "output.opus",
-        types: [ {
-          description: "Ogg Opus file",
-          accept: {
-            "audio/ogg": [ ".opus", ".ogg" ]
-          }
-        } ]
-      }).then(handle => handle.createWritable()).then(writable => writable.write(blob)).then(() => writable.close()).catch(err => console.error("Error saving Opus file:", err));
-    } else {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = UTF8ToString($2) || "output.opus";
-      link.click();
-      URL.revokeObjectURL(url);
-    }
+    device.state = window.flutter_recorder_miniaudio.device_state.stopped;
   }
 };
 
@@ -3972,105 +3676,107 @@ var _ma_device_process_pcm_frames_capture__webaudio = Module["_ma_device_process
 
 var _ma_device_process_pcm_frames_playback__webaudio = Module["_ma_device_process_pcm_frames_playback__webaudio"] = makeInvalidEarlyAccess("_ma_device_process_pcm_frames_playback__webaudio");
 
-var __emscripten_tls_init = Module["__emscripten_tls_init"] = makeInvalidEarlyAccess("__emscripten_tls_init");
+var __emscripten_tls_init = makeInvalidEarlyAccess("__emscripten_tls_init");
 
-var _pthread_self = Module["_pthread_self"] = makeInvalidEarlyAccess("_pthread_self");
+var _pthread_self = makeInvalidEarlyAccess("_pthread_self");
 
 var _memcpy = Module["_memcpy"] = makeInvalidEarlyAccess("_memcpy");
 
 var _memset = Module["_memset"] = makeInvalidEarlyAccess("_memset");
 
-var __emscripten_thread_init = Module["__emscripten_thread_init"] = makeInvalidEarlyAccess("__emscripten_thread_init");
+var __emscripten_thread_init = makeInvalidEarlyAccess("__emscripten_thread_init");
 
-var ___set_thread_state = Module["___set_thread_state"] = makeInvalidEarlyAccess("___set_thread_state");
+var ___set_thread_state = makeInvalidEarlyAccess("___set_thread_state");
 
-var __emscripten_thread_crashed = Module["__emscripten_thread_crashed"] = makeInvalidEarlyAccess("__emscripten_thread_crashed");
+var __emscripten_thread_crashed = makeInvalidEarlyAccess("__emscripten_thread_crashed");
 
-var _fflush = Module["_fflush"] = makeInvalidEarlyAccess("_fflush");
+var _fflush = makeInvalidEarlyAccess("_fflush");
 
-var _emscripten_stack_get_end = Module["_emscripten_stack_get_end"] = makeInvalidEarlyAccess("_emscripten_stack_get_end");
+var _emscripten_stack_get_end = makeInvalidEarlyAccess("_emscripten_stack_get_end");
 
-var _emscripten_stack_get_base = Module["_emscripten_stack_get_base"] = makeInvalidEarlyAccess("_emscripten_stack_get_base");
+var _emscripten_stack_get_base = makeInvalidEarlyAccess("_emscripten_stack_get_base");
 
-var _strerror = Module["_strerror"] = makeInvalidEarlyAccess("_strerror");
+var __emscripten_run_js_on_main_thread_done = makeInvalidEarlyAccess("__emscripten_run_js_on_main_thread_done");
 
-var __emscripten_run_js_on_main_thread_done = Module["__emscripten_run_js_on_main_thread_done"] = makeInvalidEarlyAccess("__emscripten_run_js_on_main_thread_done");
+var __emscripten_run_js_on_main_thread = makeInvalidEarlyAccess("__emscripten_run_js_on_main_thread");
 
-var __emscripten_run_js_on_main_thread = Module["__emscripten_run_js_on_main_thread"] = makeInvalidEarlyAccess("__emscripten_run_js_on_main_thread");
+var __emscripten_thread_free_data = makeInvalidEarlyAccess("__emscripten_thread_free_data");
 
-var __emscripten_thread_free_data = Module["__emscripten_thread_free_data"] = makeInvalidEarlyAccess("__emscripten_thread_free_data");
+var __emscripten_thread_exit = makeInvalidEarlyAccess("__emscripten_thread_exit");
 
-var __emscripten_thread_exit = Module["__emscripten_thread_exit"] = makeInvalidEarlyAccess("__emscripten_thread_exit");
+var _strerror = makeInvalidEarlyAccess("_strerror");
 
-var __emscripten_check_mailbox = Module["__emscripten_check_mailbox"] = makeInvalidEarlyAccess("__emscripten_check_mailbox");
+var __emscripten_check_mailbox = makeInvalidEarlyAccess("__emscripten_check_mailbox");
 
-var _emscripten_stack_init = Module["_emscripten_stack_init"] = makeInvalidEarlyAccess("_emscripten_stack_init");
+var _emscripten_stack_init = makeInvalidEarlyAccess("_emscripten_stack_init");
 
-var _emscripten_stack_set_limits = Module["_emscripten_stack_set_limits"] = makeInvalidEarlyAccess("_emscripten_stack_set_limits");
+var _emscripten_stack_set_limits = makeInvalidEarlyAccess("_emscripten_stack_set_limits");
 
-var _emscripten_stack_get_free = Module["_emscripten_stack_get_free"] = makeInvalidEarlyAccess("_emscripten_stack_get_free");
+var _emscripten_stack_get_free = makeInvalidEarlyAccess("_emscripten_stack_get_free");
 
-var __emscripten_stack_restore = Module["__emscripten_stack_restore"] = makeInvalidEarlyAccess("__emscripten_stack_restore");
+var __emscripten_stack_restore = makeInvalidEarlyAccess("__emscripten_stack_restore");
 
-var __emscripten_stack_alloc = Module["__emscripten_stack_alloc"] = makeInvalidEarlyAccess("__emscripten_stack_alloc");
+var __emscripten_stack_alloc = makeInvalidEarlyAccess("__emscripten_stack_alloc");
 
-var _emscripten_stack_get_current = Module["_emscripten_stack_get_current"] = makeInvalidEarlyAccess("_emscripten_stack_get_current");
+var _emscripten_stack_get_current = makeInvalidEarlyAccess("_emscripten_stack_get_current");
 
-var __emscripten_wasm_worker_initialize = Module["__emscripten_wasm_worker_initialize"] = makeInvalidEarlyAccess("__emscripten_wasm_worker_initialize");
+var __emscripten_wasm_worker_initialize = makeInvalidEarlyAccess("__emscripten_wasm_worker_initialize");
 
-var dynCall_vi = Module["dynCall_vi"] = makeInvalidEarlyAccess("dynCall_vi");
+var dynCall_vi = makeInvalidEarlyAccess("dynCall_vi");
 
-var dynCall_viiiii = Module["dynCall_viiiii"] = makeInvalidEarlyAccess("dynCall_viiiii");
+var dynCall_viiiiiii = makeInvalidEarlyAccess("dynCall_viiiiiii");
 
-var dynCall_ii = Module["dynCall_ii"] = makeInvalidEarlyAccess("dynCall_ii");
+var dynCall_ii = makeInvalidEarlyAccess("dynCall_ii");
 
-var dynCall_fii = Module["dynCall_fii"] = makeInvalidEarlyAccess("dynCall_fii");
+var dynCall_fii = makeInvalidEarlyAccess("dynCall_fii");
 
-var dynCall_viii = Module["dynCall_viii"] = makeInvalidEarlyAccess("dynCall_viii");
+var dynCall_viii = makeInvalidEarlyAccess("dynCall_viii");
 
-var dynCall_viif = Module["dynCall_viif"] = makeInvalidEarlyAccess("dynCall_viif");
+var dynCall_viif = makeInvalidEarlyAccess("dynCall_viif");
 
-var dynCall_viiiiii = Module["dynCall_viiiiii"] = makeInvalidEarlyAccess("dynCall_viiiiii");
+var dynCall_viiiii = makeInvalidEarlyAccess("dynCall_viiiii");
 
-var dynCall_viiii = Module["dynCall_viiii"] = makeInvalidEarlyAccess("dynCall_viiii");
+var dynCall_viiiiii = makeInvalidEarlyAccess("dynCall_viiiiii");
 
-var dynCall_vii = Module["dynCall_vii"] = makeInvalidEarlyAccess("dynCall_vii");
+var dynCall_viiii = makeInvalidEarlyAccess("dynCall_viiii");
 
-var dynCall_iii = Module["dynCall_iii"] = makeInvalidEarlyAccess("dynCall_iii");
+var dynCall_vii = makeInvalidEarlyAccess("dynCall_vii");
 
-var dynCall_iiii = Module["dynCall_iiii"] = makeInvalidEarlyAccess("dynCall_iiii");
+var dynCall_iii = makeInvalidEarlyAccess("dynCall_iii");
 
-var dynCall_iiiii = Module["dynCall_iiiii"] = makeInvalidEarlyAccess("dynCall_iiiii");
+var dynCall_vif = makeInvalidEarlyAccess("dynCall_vif");
 
-var dynCall_iiiiiiii = Module["dynCall_iiiiiiii"] = makeInvalidEarlyAccess("dynCall_iiiiiiii");
+var dynCall_iiii = makeInvalidEarlyAccess("dynCall_iiii");
 
-var dynCall_iiiji = Module["dynCall_iiiji"] = makeInvalidEarlyAccess("dynCall_iiiji");
+var dynCall_iiiii = makeInvalidEarlyAccess("dynCall_iiiii");
 
-var dynCall_iiiiiii = Module["dynCall_iiiiiii"] = makeInvalidEarlyAccess("dynCall_iiiiiii");
+var dynCall_iiiiiiii = makeInvalidEarlyAccess("dynCall_iiiiiiii");
 
-var dynCall_jii = Module["dynCall_jii"] = makeInvalidEarlyAccess("dynCall_jii");
+var dynCall_iiiji = makeInvalidEarlyAccess("dynCall_iiiji");
 
-var dynCall_viiiiiii = Module["dynCall_viiiiiii"] = makeInvalidEarlyAccess("dynCall_viiiiiii");
+var dynCall_iiiiiii = makeInvalidEarlyAccess("dynCall_iiiiiii");
 
-var dynCall_i = Module["dynCall_i"] = makeInvalidEarlyAccess("dynCall_i");
+var dynCall_jii = makeInvalidEarlyAccess("dynCall_jii");
 
-var dynCall_v = Module["dynCall_v"] = makeInvalidEarlyAccess("dynCall_v");
+var dynCall_i = makeInvalidEarlyAccess("dynCall_i");
 
-var dynCall_jiji = Module["dynCall_jiji"] = makeInvalidEarlyAccess("dynCall_jiji");
+var dynCall_v = makeInvalidEarlyAccess("dynCall_v");
 
-var dynCall_iidiiiii = Module["dynCall_iidiiiii"] = makeInvalidEarlyAccess("dynCall_iidiiiii");
+var dynCall_jiji = makeInvalidEarlyAccess("dynCall_jiji");
 
-var _asyncify_start_unwind = Module["_asyncify_start_unwind"] = makeInvalidEarlyAccess("_asyncify_start_unwind");
+var dynCall_iidiiiii = makeInvalidEarlyAccess("dynCall_iidiiiii");
 
-var _asyncify_stop_unwind = Module["_asyncify_stop_unwind"] = makeInvalidEarlyAccess("_asyncify_stop_unwind");
+var _asyncify_start_unwind = makeInvalidEarlyAccess("_asyncify_start_unwind");
 
-var _asyncify_start_rewind = Module["_asyncify_start_rewind"] = makeInvalidEarlyAccess("_asyncify_start_rewind");
+var _asyncify_stop_unwind = makeInvalidEarlyAccess("_asyncify_stop_unwind");
 
-var _asyncify_stop_rewind = Module["_asyncify_stop_rewind"] = makeInvalidEarlyAccess("_asyncify_stop_rewind");
+var _asyncify_start_rewind = makeInvalidEarlyAccess("_asyncify_start_rewind");
 
-var __indirect_function_table = Module["__indirect_function_table"] = makeInvalidEarlyAccess("__indirect_function_table");
+var _asyncify_stop_rewind = makeInvalidEarlyAccess("_asyncify_stop_rewind");
 
-var wasmTable = Module["wasmTable"] = makeInvalidEarlyAccess("wasmTable");
+var __indirect_function_table = makeInvalidEarlyAccess("__indirect_function_table");
+
+var wasmTable = makeInvalidEarlyAccess("wasmTable");
 
 function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["free"] != "undefined", "missing Wasm export: free");
@@ -4139,11 +3845,11 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["fflush"] != "undefined", "missing Wasm export: fflush");
   assert(typeof wasmExports["emscripten_stack_get_end"] != "undefined", "missing Wasm export: emscripten_stack_get_end");
   assert(typeof wasmExports["emscripten_stack_get_base"] != "undefined", "missing Wasm export: emscripten_stack_get_base");
-  assert(typeof wasmExports["strerror"] != "undefined", "missing Wasm export: strerror");
   assert(typeof wasmExports["_emscripten_run_js_on_main_thread_done"] != "undefined", "missing Wasm export: _emscripten_run_js_on_main_thread_done");
   assert(typeof wasmExports["_emscripten_run_js_on_main_thread"] != "undefined", "missing Wasm export: _emscripten_run_js_on_main_thread");
   assert(typeof wasmExports["_emscripten_thread_free_data"] != "undefined", "missing Wasm export: _emscripten_thread_free_data");
   assert(typeof wasmExports["_emscripten_thread_exit"] != "undefined", "missing Wasm export: _emscripten_thread_exit");
+  assert(typeof wasmExports["strerror"] != "undefined", "missing Wasm export: strerror");
   assert(typeof wasmExports["_emscripten_check_mailbox"] != "undefined", "missing Wasm export: _emscripten_check_mailbox");
   assert(typeof wasmExports["emscripten_stack_init"] != "undefined", "missing Wasm export: emscripten_stack_init");
   assert(typeof wasmExports["emscripten_stack_set_limits"] != "undefined", "missing Wasm export: emscripten_stack_set_limits");
@@ -4153,22 +3859,23 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["emscripten_stack_get_current"] != "undefined", "missing Wasm export: emscripten_stack_get_current");
   assert(typeof wasmExports["_emscripten_wasm_worker_initialize"] != "undefined", "missing Wasm export: _emscripten_wasm_worker_initialize");
   assert(typeof wasmExports["dynCall_vi"] != "undefined", "missing Wasm export: dynCall_vi");
-  assert(typeof wasmExports["dynCall_viiiii"] != "undefined", "missing Wasm export: dynCall_viiiii");
+  assert(typeof wasmExports["dynCall_viiiiiii"] != "undefined", "missing Wasm export: dynCall_viiiiiii");
   assert(typeof wasmExports["dynCall_ii"] != "undefined", "missing Wasm export: dynCall_ii");
   assert(typeof wasmExports["dynCall_fii"] != "undefined", "missing Wasm export: dynCall_fii");
   assert(typeof wasmExports["dynCall_viii"] != "undefined", "missing Wasm export: dynCall_viii");
   assert(typeof wasmExports["dynCall_viif"] != "undefined", "missing Wasm export: dynCall_viif");
+  assert(typeof wasmExports["dynCall_viiiii"] != "undefined", "missing Wasm export: dynCall_viiiii");
   assert(typeof wasmExports["dynCall_viiiiii"] != "undefined", "missing Wasm export: dynCall_viiiiii");
   assert(typeof wasmExports["dynCall_viiii"] != "undefined", "missing Wasm export: dynCall_viiii");
   assert(typeof wasmExports["dynCall_vii"] != "undefined", "missing Wasm export: dynCall_vii");
   assert(typeof wasmExports["dynCall_iii"] != "undefined", "missing Wasm export: dynCall_iii");
+  assert(typeof wasmExports["dynCall_vif"] != "undefined", "missing Wasm export: dynCall_vif");
   assert(typeof wasmExports["dynCall_iiii"] != "undefined", "missing Wasm export: dynCall_iiii");
   assert(typeof wasmExports["dynCall_iiiii"] != "undefined", "missing Wasm export: dynCall_iiiii");
   assert(typeof wasmExports["dynCall_iiiiiiii"] != "undefined", "missing Wasm export: dynCall_iiiiiiii");
   assert(typeof wasmExports["dynCall_iiiji"] != "undefined", "missing Wasm export: dynCall_iiiji");
   assert(typeof wasmExports["dynCall_iiiiiii"] != "undefined", "missing Wasm export: dynCall_iiiiiii");
   assert(typeof wasmExports["dynCall_jii"] != "undefined", "missing Wasm export: dynCall_jii");
-  assert(typeof wasmExports["dynCall_viiiiiii"] != "undefined", "missing Wasm export: dynCall_viiiiiii");
   assert(typeof wasmExports["dynCall_i"] != "undefined", "missing Wasm export: dynCall_i");
   assert(typeof wasmExports["dynCall_v"] != "undefined", "missing Wasm export: dynCall_v");
   assert(typeof wasmExports["dynCall_jiji"] != "undefined", "missing Wasm export: dynCall_jiji");
@@ -4218,7 +3925,7 @@ function assignWasmExports(wasmExports) {
   _flutter_recorder_getVolumeDb = Module["_flutter_recorder_getVolumeDb"] = createExportWrapper("flutter_recorder_getVolumeDb", wasmExports["flutter_recorder_getVolumeDb"], 1);
   _flutter_recorder_setVisualizationEnabled = Module["_flutter_recorder_setVisualizationEnabled"] = createExportWrapper("flutter_recorder_setVisualizationEnabled", wasmExports["flutter_recorder_setVisualizationEnabled"], 4);
   _flutter_recorder_isVisualizationEnabled = Module["_flutter_recorder_isVisualizationEnabled"] = createExportWrapper("flutter_recorder_isVisualizationEnabled", wasmExports["flutter_recorder_isVisualizationEnabled"], 0);
-  _flutter_recorder_setFftSmoothing = Module["_flutter_recorder_setFftSmoothing"] = createExportWrapper("flutter_recorder_setFftSmoothing", wasmExports["flutter_recorder_setFftSmoothing"], 1);
+  _flutter_recorder_setFftSmoothing = Module["_flutter_recorder_setFftSmoothing"] = createExportWrapper("flutter_recorder_setFftSmoothing", wasmExports["flutter_recorder_setFftSmoothing"], 2);
   _flutter_recorder_setFftDecibelRange = Module["_flutter_recorder_setFftDecibelRange"] = createExportWrapper("flutter_recorder_setFftDecibelRange", wasmExports["flutter_recorder_setFftDecibelRange"], 2);
   _flutter_recorder_setLoopback = Module["_flutter_recorder_setLoopback"] = createExportWrapper("flutter_recorder_setLoopback", wasmExports["flutter_recorder_setLoopback"], 1);
   _flutter_recorder_isLoopbackEnabled = Module["_flutter_recorder_isLoopbackEnabled"] = createExportWrapper("flutter_recorder_isLoopbackEnabled", wasmExports["flutter_recorder_isLoopbackEnabled"], 0);
@@ -4234,55 +3941,56 @@ function assignWasmExports(wasmExports) {
   _ma_free_emscripten = Module["_ma_free_emscripten"] = createExportWrapper("ma_free_emscripten", wasmExports["ma_free_emscripten"], 2);
   _ma_device_process_pcm_frames_capture__webaudio = Module["_ma_device_process_pcm_frames_capture__webaudio"] = createExportWrapper("ma_device_process_pcm_frames_capture__webaudio", wasmExports["ma_device_process_pcm_frames_capture__webaudio"], 3);
   _ma_device_process_pcm_frames_playback__webaudio = Module["_ma_device_process_pcm_frames_playback__webaudio"] = createExportWrapper("ma_device_process_pcm_frames_playback__webaudio", wasmExports["ma_device_process_pcm_frames_playback__webaudio"], 3);
-  __emscripten_tls_init = Module["__emscripten_tls_init"] = createExportWrapper("_emscripten_tls_init", wasmExports["_emscripten_tls_init"], 0);
-  _pthread_self = Module["_pthread_self"] = wasmExports["pthread_self"];
+  __emscripten_tls_init = createExportWrapper("_emscripten_tls_init", wasmExports["_emscripten_tls_init"], 0);
+  _pthread_self = wasmExports["pthread_self"];
   _memcpy = Module["_memcpy"] = createExportWrapper("memcpy", wasmExports["memcpy"], 3);
   _memset = Module["_memset"] = createExportWrapper("memset", wasmExports["memset"], 3);
-  __emscripten_thread_init = Module["__emscripten_thread_init"] = createExportWrapper("_emscripten_thread_init", wasmExports["_emscripten_thread_init"], 6);
-  ___set_thread_state = Module["___set_thread_state"] = createExportWrapper("__set_thread_state", wasmExports["__set_thread_state"], 4);
-  __emscripten_thread_crashed = Module["__emscripten_thread_crashed"] = createExportWrapper("_emscripten_thread_crashed", wasmExports["_emscripten_thread_crashed"], 0);
-  _fflush = Module["_fflush"] = createExportWrapper("fflush", wasmExports["fflush"], 1);
-  _emscripten_stack_get_end = Module["_emscripten_stack_get_end"] = wasmExports["emscripten_stack_get_end"];
-  _emscripten_stack_get_base = Module["_emscripten_stack_get_base"] = wasmExports["emscripten_stack_get_base"];
-  _strerror = Module["_strerror"] = createExportWrapper("strerror", wasmExports["strerror"], 1);
-  __emscripten_run_js_on_main_thread_done = Module["__emscripten_run_js_on_main_thread_done"] = createExportWrapper("_emscripten_run_js_on_main_thread_done", wasmExports["_emscripten_run_js_on_main_thread_done"], 3);
-  __emscripten_run_js_on_main_thread = Module["__emscripten_run_js_on_main_thread"] = createExportWrapper("_emscripten_run_js_on_main_thread", wasmExports["_emscripten_run_js_on_main_thread"], 5);
-  __emscripten_thread_free_data = Module["__emscripten_thread_free_data"] = createExportWrapper("_emscripten_thread_free_data", wasmExports["_emscripten_thread_free_data"], 1);
-  __emscripten_thread_exit = Module["__emscripten_thread_exit"] = createExportWrapper("_emscripten_thread_exit", wasmExports["_emscripten_thread_exit"], 1);
-  __emscripten_check_mailbox = Module["__emscripten_check_mailbox"] = createExportWrapper("_emscripten_check_mailbox", wasmExports["_emscripten_check_mailbox"], 0);
-  _emscripten_stack_init = Module["_emscripten_stack_init"] = wasmExports["emscripten_stack_init"];
-  _emscripten_stack_set_limits = Module["_emscripten_stack_set_limits"] = wasmExports["emscripten_stack_set_limits"];
-  _emscripten_stack_get_free = Module["_emscripten_stack_get_free"] = wasmExports["emscripten_stack_get_free"];
-  __emscripten_stack_restore = Module["__emscripten_stack_restore"] = wasmExports["_emscripten_stack_restore"];
-  __emscripten_stack_alloc = Module["__emscripten_stack_alloc"] = wasmExports["_emscripten_stack_alloc"];
-  _emscripten_stack_get_current = Module["_emscripten_stack_get_current"] = wasmExports["emscripten_stack_get_current"];
-  __emscripten_wasm_worker_initialize = Module["__emscripten_wasm_worker_initialize"] = createExportWrapper("_emscripten_wasm_worker_initialize", wasmExports["_emscripten_wasm_worker_initialize"], 3);
-  dynCall_vi = dynCalls["vi"] = Module["dynCall_vi"] = createExportWrapper("dynCall_vi", wasmExports["dynCall_vi"], 2);
-  dynCall_viiiii = dynCalls["viiiii"] = Module["dynCall_viiiii"] = createExportWrapper("dynCall_viiiii", wasmExports["dynCall_viiiii"], 6);
-  dynCall_ii = dynCalls["ii"] = Module["dynCall_ii"] = createExportWrapper("dynCall_ii", wasmExports["dynCall_ii"], 2);
-  dynCall_fii = dynCalls["fii"] = Module["dynCall_fii"] = createExportWrapper("dynCall_fii", wasmExports["dynCall_fii"], 3);
-  dynCall_viii = dynCalls["viii"] = Module["dynCall_viii"] = createExportWrapper("dynCall_viii", wasmExports["dynCall_viii"], 4);
-  dynCall_viif = dynCalls["viif"] = Module["dynCall_viif"] = createExportWrapper("dynCall_viif", wasmExports["dynCall_viif"], 4);
-  dynCall_viiiiii = dynCalls["viiiiii"] = Module["dynCall_viiiiii"] = createExportWrapper("dynCall_viiiiii", wasmExports["dynCall_viiiiii"], 7);
-  dynCall_viiii = dynCalls["viiii"] = Module["dynCall_viiii"] = createExportWrapper("dynCall_viiii", wasmExports["dynCall_viiii"], 5);
-  dynCall_vii = dynCalls["vii"] = Module["dynCall_vii"] = createExportWrapper("dynCall_vii", wasmExports["dynCall_vii"], 3);
-  dynCall_iii = dynCalls["iii"] = Module["dynCall_iii"] = createExportWrapper("dynCall_iii", wasmExports["dynCall_iii"], 3);
-  dynCall_iiii = dynCalls["iiii"] = Module["dynCall_iiii"] = createExportWrapper("dynCall_iiii", wasmExports["dynCall_iiii"], 4);
-  dynCall_iiiii = dynCalls["iiiii"] = Module["dynCall_iiiii"] = createExportWrapper("dynCall_iiiii", wasmExports["dynCall_iiiii"], 5);
-  dynCall_iiiiiiii = dynCalls["iiiiiiii"] = Module["dynCall_iiiiiiii"] = createExportWrapper("dynCall_iiiiiiii", wasmExports["dynCall_iiiiiiii"], 8);
-  dynCall_iiiji = dynCalls["iiiji"] = Module["dynCall_iiiji"] = createExportWrapper("dynCall_iiiji", wasmExports["dynCall_iiiji"], 5);
-  dynCall_iiiiiii = dynCalls["iiiiiii"] = Module["dynCall_iiiiiii"] = createExportWrapper("dynCall_iiiiiii", wasmExports["dynCall_iiiiiii"], 7);
-  dynCall_jii = dynCalls["jii"] = Module["dynCall_jii"] = createExportWrapper("dynCall_jii", wasmExports["dynCall_jii"], 3);
-  dynCall_viiiiiii = dynCalls["viiiiiii"] = Module["dynCall_viiiiiii"] = createExportWrapper("dynCall_viiiiiii", wasmExports["dynCall_viiiiiii"], 8);
-  dynCall_i = dynCalls["i"] = Module["dynCall_i"] = createExportWrapper("dynCall_i", wasmExports["dynCall_i"], 1);
-  dynCall_v = dynCalls["v"] = Module["dynCall_v"] = createExportWrapper("dynCall_v", wasmExports["dynCall_v"], 1);
-  dynCall_jiji = dynCalls["jiji"] = Module["dynCall_jiji"] = createExportWrapper("dynCall_jiji", wasmExports["dynCall_jiji"], 4);
-  dynCall_iidiiiii = dynCalls["iidiiiii"] = Module["dynCall_iidiiiii"] = createExportWrapper("dynCall_iidiiiii", wasmExports["dynCall_iidiiiii"], 8);
-  _asyncify_start_unwind = Module["_asyncify_start_unwind"] = createExportWrapper("asyncify_start_unwind", wasmExports["asyncify_start_unwind"], 1);
-  _asyncify_stop_unwind = Module["_asyncify_stop_unwind"] = createExportWrapper("asyncify_stop_unwind", wasmExports["asyncify_stop_unwind"], 0);
-  _asyncify_start_rewind = Module["_asyncify_start_rewind"] = createExportWrapper("asyncify_start_rewind", wasmExports["asyncify_start_rewind"], 1);
-  _asyncify_stop_rewind = Module["_asyncify_stop_rewind"] = createExportWrapper("asyncify_stop_rewind", wasmExports["asyncify_stop_rewind"], 0);
-  __indirect_function_table = Module["__indirect_function_table"] = wasmTable = wasmExports["__indirect_function_table"];
+  __emscripten_thread_init = createExportWrapper("_emscripten_thread_init", wasmExports["_emscripten_thread_init"], 6);
+  ___set_thread_state = createExportWrapper("__set_thread_state", wasmExports["__set_thread_state"], 4);
+  __emscripten_thread_crashed = createExportWrapper("_emscripten_thread_crashed", wasmExports["_emscripten_thread_crashed"], 0);
+  _fflush = createExportWrapper("fflush", wasmExports["fflush"], 1);
+  _emscripten_stack_get_end = wasmExports["emscripten_stack_get_end"];
+  _emscripten_stack_get_base = wasmExports["emscripten_stack_get_base"];
+  __emscripten_run_js_on_main_thread_done = createExportWrapper("_emscripten_run_js_on_main_thread_done", wasmExports["_emscripten_run_js_on_main_thread_done"], 3);
+  __emscripten_run_js_on_main_thread = createExportWrapper("_emscripten_run_js_on_main_thread", wasmExports["_emscripten_run_js_on_main_thread"], 5);
+  __emscripten_thread_free_data = createExportWrapper("_emscripten_thread_free_data", wasmExports["_emscripten_thread_free_data"], 1);
+  __emscripten_thread_exit = createExportWrapper("_emscripten_thread_exit", wasmExports["_emscripten_thread_exit"], 1);
+  _strerror = createExportWrapper("strerror", wasmExports["strerror"], 1);
+  __emscripten_check_mailbox = createExportWrapper("_emscripten_check_mailbox", wasmExports["_emscripten_check_mailbox"], 0);
+  _emscripten_stack_init = wasmExports["emscripten_stack_init"];
+  _emscripten_stack_set_limits = wasmExports["emscripten_stack_set_limits"];
+  _emscripten_stack_get_free = wasmExports["emscripten_stack_get_free"];
+  __emscripten_stack_restore = wasmExports["_emscripten_stack_restore"];
+  __emscripten_stack_alloc = wasmExports["_emscripten_stack_alloc"];
+  _emscripten_stack_get_current = wasmExports["emscripten_stack_get_current"];
+  __emscripten_wasm_worker_initialize = createExportWrapper("_emscripten_wasm_worker_initialize", wasmExports["_emscripten_wasm_worker_initialize"], 3);
+  dynCall_vi = dynCalls["vi"] = createExportWrapper("dynCall_vi", wasmExports["dynCall_vi"], 2);
+  dynCall_viiiiiii = dynCalls["viiiiiii"] = createExportWrapper("dynCall_viiiiiii", wasmExports["dynCall_viiiiiii"], 8);
+  dynCall_ii = dynCalls["ii"] = createExportWrapper("dynCall_ii", wasmExports["dynCall_ii"], 2);
+  dynCall_fii = dynCalls["fii"] = createExportWrapper("dynCall_fii", wasmExports["dynCall_fii"], 3);
+  dynCall_viii = dynCalls["viii"] = createExportWrapper("dynCall_viii", wasmExports["dynCall_viii"], 4);
+  dynCall_viif = dynCalls["viif"] = createExportWrapper("dynCall_viif", wasmExports["dynCall_viif"], 4);
+  dynCall_viiiii = dynCalls["viiiii"] = createExportWrapper("dynCall_viiiii", wasmExports["dynCall_viiiii"], 6);
+  dynCall_viiiiii = dynCalls["viiiiii"] = createExportWrapper("dynCall_viiiiii", wasmExports["dynCall_viiiiii"], 7);
+  dynCall_viiii = dynCalls["viiii"] = createExportWrapper("dynCall_viiii", wasmExports["dynCall_viiii"], 5);
+  dynCall_vii = dynCalls["vii"] = createExportWrapper("dynCall_vii", wasmExports["dynCall_vii"], 3);
+  dynCall_iii = dynCalls["iii"] = createExportWrapper("dynCall_iii", wasmExports["dynCall_iii"], 3);
+  dynCall_vif = dynCalls["vif"] = createExportWrapper("dynCall_vif", wasmExports["dynCall_vif"], 3);
+  dynCall_iiii = dynCalls["iiii"] = createExportWrapper("dynCall_iiii", wasmExports["dynCall_iiii"], 4);
+  dynCall_iiiii = dynCalls["iiiii"] = createExportWrapper("dynCall_iiiii", wasmExports["dynCall_iiiii"], 5);
+  dynCall_iiiiiiii = dynCalls["iiiiiiii"] = createExportWrapper("dynCall_iiiiiiii", wasmExports["dynCall_iiiiiiii"], 8);
+  dynCall_iiiji = dynCalls["iiiji"] = createExportWrapper("dynCall_iiiji", wasmExports["dynCall_iiiji"], 5);
+  dynCall_iiiiiii = dynCalls["iiiiiii"] = createExportWrapper("dynCall_iiiiiii", wasmExports["dynCall_iiiiiii"], 7);
+  dynCall_jii = dynCalls["jii"] = createExportWrapper("dynCall_jii", wasmExports["dynCall_jii"], 3);
+  dynCall_i = dynCalls["i"] = createExportWrapper("dynCall_i", wasmExports["dynCall_i"], 1);
+  dynCall_v = dynCalls["v"] = createExportWrapper("dynCall_v", wasmExports["dynCall_v"], 1);
+  dynCall_jiji = dynCalls["jiji"] = createExportWrapper("dynCall_jiji", wasmExports["dynCall_jiji"], 4);
+  dynCall_iidiiiii = dynCalls["iidiiiii"] = createExportWrapper("dynCall_iidiiiii", wasmExports["dynCall_iidiiiii"], 8);
+  _asyncify_start_unwind = createExportWrapper("asyncify_start_unwind", wasmExports["asyncify_start_unwind"], 1);
+  _asyncify_stop_unwind = createExportWrapper("asyncify_stop_unwind", wasmExports["asyncify_stop_unwind"], 0);
+  _asyncify_start_rewind = createExportWrapper("asyncify_start_rewind", wasmExports["asyncify_start_rewind"], 1);
+  _asyncify_stop_rewind = createExportWrapper("asyncify_stop_rewind", wasmExports["asyncify_stop_rewind"], 0);
+  __indirect_function_table = wasmTable = wasmExports["__indirect_function_table"];
 }
 
 var wasmImports;

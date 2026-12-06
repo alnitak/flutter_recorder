@@ -1,6 +1,6 @@
 ---
 name: flutter-recorder-visualization
-version: 1
+version: 2
 description: Teaches how to capture real-time audio visualization data (time-domain waveforms, frequency-domain FFT spectrum bins, and volume in dB), configure PFFFT window sizes, apply FFT smoothing, and render waveform, spectrum bar, and VU meter CustomPainters. Use when the user asks to build an audio visualizer, frequency spectrum analyzer, oscilloscope waveform, or VU volume meter.
 ---
 
@@ -34,8 +34,10 @@ Future<void> setupVisualization() async {
     channel: VisualizationChannel.merged,// mono downmix or channel index
   );
 
-  // 3. Optional: Configure FFT smoothing for calmer animations
-  recorder.setFftSmoothing(0.6); // 0.0 = instant, 1.0 = frozen
+  // 3. Optional: Configure FFT smoothing for calmer animations: how slowly
+  // the bins fall (0.0 = instant, 1.0 = frozen). They rise at once unless
+  // `attack` is given too.
+  recorder.setFftSmoothing(0.6);
 
   // 4. Listen to visualization events
   recorder.audioVisualizationEvents.listen((AudioVisualizationData data) {
@@ -62,7 +64,8 @@ All visualization APIs live on `Recorder.instance`:
 - `bool getVisualizationEnabled()`: Checks whether visual analysis is active.
 - `Stream<AudioVisualizationData> get audioVisualizationEvents`: Emits analysis packets containing waveform and FFT data.
 - `void setVisualizationCallback(void Function(AudioVisualizationData data)? callback)`: Direct callback alternative to `audioVisualizationEvents`.
-- `void setFftSmoothing(double smooth)`: Smooths decreasing FFT values (0.0 to 1.0). `0.0` means immediate response; `0.6` provides natural bar decay.
+- `void setFftSmoothing(double smooth, {double attack = 0.0})`: Smooths the FFT bins over time, packet by packet. `smooth` is the factor for a falling bin (the decay), `attack` the factor for a rising one, both `0.0`–`1.0` (clamped; 0 = follow at once, 1 = never move). Before any call bins fall with `0.8` and rise at once. Every call sets both, so a call without `attack` sets it back to `0`. With `attack` equal to `smooth` it is the Web Audio `AnalyserNode` smoothing. A NaN or infinite value is ignored, and so is a call before `init()`. `attack` is new in 2.0.9: before it, the one factor smoothed rises and falls alike.
+- `double get fftSmoothing` / `double get fftAttack` (2.0.9): The factors that are applied (`0.8` and `0.0` before any call). Read them before changing the smoothing for a while, to set them back afterwards.
 - `double getVolumeDb()`: Computes instantaneous RMS volume in dB `[-100, 0]`.
 
 ### Data Object: `AudioVisualizationData`
@@ -219,6 +222,8 @@ class VuMeterWidget extends StatelessWidget {
 - **Window sizes must be powers of 2**: `windowSize` must be in `[128, 256, 512, 1024, 2048, 4096, 8192]`. 256 or 512 is recommended for 60fps UI visualizers.
 - **`audioVisualizationEvents` frequency**: Events are emitted periodically as new FFT windows fill. Use `RepaintBoundary` around CustomPainters to avoid repainting surrounding UI trees.
 - **Decibel range**: `getVolumeDb()` returns `-100.0` when capture is inactive or silent.
+- **Bars that rise too abruptly, or that should swell and fade evenly**: Pass an `attack`, e.g. `setFftSmoothing(0.8, attack: 0.5)`, or `attack` equal to the decay for the Web Audio look. Without it a bin jumps to a louder value at once and only its fall is smoothed. Do not smooth the bars by hand in Dart: both factors are applied natively to every packet.
+- **`setFftSmoothing` is one setting for the recorder**: Do not hard-code `setFftSmoothing(0.8)` to "restore the default" after changing it for a while; read `fftSmoothing` / `fftAttack` first and set them back.
 
 ## Keeping this skill current
 
