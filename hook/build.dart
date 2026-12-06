@@ -25,7 +25,7 @@ import 'package:hooks/hooks.dart';
 import 'package:native_toolchain_c/native_toolchain_c.dart';
 
 /// The asset id is `package:flutter_recorder/src/flutter_recorder.h`, matching
-/// the `asset-id` in `ffigen.yaml` used by the generated `@Native` bindings.
+/// the asset id in `tool/ffigen.dart` used by the generated `@Native` bindings.
 const _assetName = 'src/flutter_recorder.h';
 const _libName = 'flutter_recorder_plugin';
 
