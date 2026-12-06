@@ -1,4 +1,4 @@
-## 2.0.9 (unreleased)
+## 2.1.0 (6 Dec 2026)
 - **FFT smoothing**: `setFftSmoothing(smooth, attack: ...)` smooths rising and falling bins with separate factors. New `fftSmoothing` and `fftAttack` getters.
 - **Behaviour change**: `setFftSmoothing(smooth)` and the default now smooth falling bins only; a rising bin is followed at once. Pass `attack` equal to `smooth` for the previous look.
 - **Behaviour change**: the first silence is reported after `setSilenceDuration`, like every other one, instead of at once.
