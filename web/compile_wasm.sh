@@ -235,6 +235,22 @@ build_flavor() {
         -s INITIAL_MEMORY=67108864 \
         -s MAXIMUM_MEMORY=2147483648 \
         -o "../../web/${output_name}.js"
+
+    # miniaudio keeps the devices of a page in one object, window.miniaudio,
+    # made by the first module that opens a device, with functions of that
+    # module. On a page with another module built on miniaudio, as
+    # flutter_soloud is, the two share it: at the first click the notification
+    # of a device is sent to the module that does not own it, and closing a
+    # device of one removes the listener that starts the audio of the other at
+    # that click. This module keeps its devices in an object of its own.
+    local glue="../../web/${output_name}.js"
+    sed -i.bak 's/window\.miniaudio/window.flutter_recorder_miniaudio/g' "${glue}"
+    rm -f "${glue}.bak"
+    if ! grep -q 'window\.flutter_recorder_miniaudio' "${glue}" ||
+        grep -q 'window\.miniaudio' "${glue}"; then
+        echo "miniaudio's page object was not renamed in ${glue}" >&2
+        exit 1
+    fi
 }
 
 # ST flavor (single-threaded, default)

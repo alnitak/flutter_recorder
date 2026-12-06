@@ -125,6 +125,45 @@ void main() {
       }
     });
 
+    // miniaudio keeps the devices of a page in `window.miniaudio`, made by
+    // the first module that opens a device and holding functions of that
+    // module. With flutter_soloud on the page the two modules shared it: at
+    // the first click the notification of a device went to the module that
+    // does not own it, which failed there, and closing a device of one
+    // removed the listener that starts the audio of the other at that click.
+    test('the module keeps its miniaudio devices in an object of its own', () {
+      const shared = 'window.miniaudio';
+      const own = 'window.flutter_recorder_miniaudio';
+
+      final script = File('web/compile_wasm.sh').readAsStringSync();
+      expect(script, contains("'s/window\\.miniaudio/$own/g'"));
+
+      for (final path in builds.values) {
+        final glue = File(path).readAsStringSync();
+        final reason = 'build it again with web/compile_wasm.sh: $path';
+        expect(glue, isNot(contains(shared)), reason: reason);
+        expect(glue, contains('$own = {'), reason: reason);
+        // The functions of the object reach it through this name, in the
+        // block that makes it, and nowhere through the page.
+        expect(glue, contains('let miniaudio = $own;'), reason: reason);
+      }
+
+      // The object is named by the page only in miniaudio: a name used
+      // elsewhere would not be renamed with it.
+      for (final path in const [
+        'src/capture.cpp',
+        'src/flutter_recorder.cpp',
+        'lib/src/bindings/recorder_web.dart',
+        'web/init_recorder_module.dart',
+      ]) {
+        expect(
+          File(path).readAsStringSync(),
+          isNot(contains(shared)),
+          reason: path,
+        );
+      }
+    });
+
     // A lock that has to wait aborts the module on the AudioWorklet thread.
     // The lock of emmalloc spins, the one of the default dlmalloc waits.
     test('the multi-threaded build allocates with emmalloc', () {

@@ -18,6 +18,7 @@
 - fix web: a recording is downloaded when the save dialog cannot open or the writing fails. It was lost.
 - fix web: the multi-threaded build failed to load in its workers, and could abort while streaming or recording.
 - fix web: `init()` returned before the device was ready on a page that loads the multi-threaded script itself.
+- fix web: with `flutter_soloud` in the same app, the first click on the page raised an error in it, and the audio of one plugin could stay muted after the other closed its device.
 - fix android: NaN and infinite values could get through the autogain filter and the FFT smoothing.
 
 ## 2.0.8

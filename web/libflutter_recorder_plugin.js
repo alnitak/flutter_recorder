@@ -1486,18 +1486,18 @@ var ASM_CONSTS = {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
-    if (typeof (window.miniaudio) === "undefined") {
-      window.miniaudio = {
+    if (typeof (window.flutter_recorder_miniaudio) === "undefined") {
+      window.flutter_recorder_miniaudio = {
         referenceCount: 0
       };
-      window.miniaudio.device_type = {};
-      window.miniaudio.device_type.playback = $0;
-      window.miniaudio.device_type.capture = $1;
-      window.miniaudio.device_type.duplex = $2;
-      window.miniaudio.device_state = {};
-      window.miniaudio.device_state.stopped = $3;
-      window.miniaudio.device_state.started = $4;
-      let miniaudio = window.miniaudio;
+      window.flutter_recorder_miniaudio.device_type = {};
+      window.flutter_recorder_miniaudio.device_type.playback = $0;
+      window.flutter_recorder_miniaudio.device_type.capture = $1;
+      window.flutter_recorder_miniaudio.device_type.duplex = $2;
+      window.flutter_recorder_miniaudio.device_state = {};
+      window.flutter_recorder_miniaudio.device_state.stopped = $3;
+      window.flutter_recorder_miniaudio.device_state.started = $4;
+      let miniaudio = window.flutter_recorder_miniaudio;
       miniaudio.devices = [];
       miniaudio.track_device = function(device) {
         for (var iDevice = 0; iDevice < miniaudio.devices.length; ++iDevice) {
@@ -1551,17 +1551,17 @@ var ASM_CONSTS = {
         document.addEventListener(event_type, miniaudio.unlock, true);
       });
     }
-    window.miniaudio.referenceCount += 1;
+    window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
   91471: () => {
-    if (typeof (window.miniaudio) !== "undefined") {
-      window.miniaudio.unlock_event_types.map(function(event_type) {
-        document.removeEventListener(event_type, window.miniaudio.unlock, true);
+    if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
+      window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
+        document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
       });
-      window.miniaudio.referenceCount -= 1;
-      if (window.miniaudio.referenceCount === 0) {
-        delete window.miniaudio;
+      window.flutter_recorder_miniaudio.referenceCount -= 1;
+      if (window.flutter_recorder_miniaudio.referenceCount === 0) {
+        delete window.flutter_recorder_miniaudio;
       }
     }
   },
@@ -1583,20 +1583,20 @@ var ASM_CONSTS = {
     var bufferSize = $3;
     var pIntermediaryBuffer = $4;
     var pDevice = $5;
-    if (typeof (window.miniaudio) === "undefined") {
+    if (typeof (window.flutter_recorder_miniaudio) === "undefined") {
       return -1;
     }
     var device = {};
     var audioContextOptions = {};
-    if (deviceType == window.miniaudio.device_type.playback && sampleRate != 0) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.playback && sampleRate != 0) {
       audioContextOptions.sampleRate = sampleRate;
     }
     device.webaudio = new (window.AudioContext || window.webkitAudioContext)(audioContextOptions);
     device.webaudio.suspend();
-    device.state = window.miniaudio.device_state.stopped;
+    device.state = window.flutter_recorder_miniaudio.device_state.stopped;
     var channelCountIn = 0;
     var channelCountOut = channels;
-    if (deviceType != window.miniaudio.device_type.playback) {
+    if (deviceType != window.flutter_recorder_miniaudio.device_type.playback) {
       channelCountIn = channels;
     }
     device.scriptNode = device.webaudio.createScriptProcessor(bufferSize, channelCountIn, channelCountOut);
@@ -1604,7 +1604,7 @@ var ASM_CONSTS = {
       if (device.intermediaryBufferView == null || device.intermediaryBufferView.length == 0) {
         device.intermediaryBufferView = new Float32Array(HEAPF32.buffer, pIntermediaryBuffer, bufferSize * channels);
       }
-      if (deviceType == window.miniaudio.device_type.capture || deviceType == window.miniaudio.device_type.duplex) {
+      if (deviceType == window.flutter_recorder_miniaudio.device_type.capture || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
         for (var iChannel = 0; iChannel < channels; iChannel += 1) {
           var inputBuffer = e.inputBuffer.getChannelData(iChannel);
           var intermediaryBuffer = device.intermediaryBufferView;
@@ -1614,7 +1614,7 @@ var ASM_CONSTS = {
         }
         _ma_device_process_pcm_frames_capture__webaudio(pDevice, bufferSize, pIntermediaryBuffer);
       }
-      if (deviceType == window.miniaudio.device_type.playback || deviceType == window.miniaudio.device_type.duplex) {
+      if (deviceType == window.flutter_recorder_miniaudio.device_type.playback || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
         _ma_device_process_pcm_frames_playback__webaudio(pDevice, bufferSize, pIntermediaryBuffer);
         for (var iChannel = 0; iChannel < e.outputBuffer.numberOfChannels; ++iChannel) {
           var outputBuffer = e.outputBuffer.getChannelData(iChannel);
@@ -1629,7 +1629,7 @@ var ASM_CONSTS = {
         }
       }
     };
-    if (deviceType == window.miniaudio.device_type.capture || deviceType == window.miniaudio.device_type.duplex) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.capture || deviceType == window.flutter_recorder_miniaudio.device_type.duplex) {
       navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false
@@ -1641,15 +1641,15 @@ var ASM_CONSTS = {
         console.log("Failed to get user media: " + error);
       });
     }
-    if (deviceType == window.miniaudio.device_type.playback) {
+    if (deviceType == window.flutter_recorder_miniaudio.device_type.playback) {
       device.scriptNode.connect(device.webaudio.destination);
     }
     device.pDevice = pDevice;
-    return window.miniaudio.track_device(device);
+    return window.flutter_recorder_miniaudio.track_device(device);
   },
-  94927: $0 => window.miniaudio.get_device_by_index($0).webaudio.sampleRate,
+  94927: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
   95e3: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.scriptNode !== undefined) {
       device.scriptNode.onaudioprocess = function(e) {};
       device.scriptNode.disconnect();
@@ -1664,17 +1664,17 @@ var ASM_CONSTS = {
     device.pDevice = undefined;
   },
   95400: $0 => {
-    window.miniaudio.untrack_device_by_index($0);
+    window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
   95450: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
-    device.state = window.miniaudio.device_state.started;
+    device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
   95589: $0 => {
-    var device = window.miniaudio.get_device_by_index($0);
+    var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
-    device.state = window.miniaudio.device_state.stopped;
+    device.state = window.flutter_recorder_miniaudio.device_state.stopped;
   }
 };
 
