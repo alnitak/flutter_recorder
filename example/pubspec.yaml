@@ -14,7 +14,7 @@ dependencies:
   flutter_recorder:
     path: ../
 
-  flutter_soloud: ^5.3.1
+  flutter_soloud: ^5.5.2
     # path: ../../flutter_soloud
 
   audio_session: ^0.2.4
