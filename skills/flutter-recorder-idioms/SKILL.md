@@ -1,6 +1,6 @@
 ---
 name: flutter-recorder-idioms
-version: 1
+version: 2
 description: Teaches robust architecture and design patterns for flutter_recorder, including service facades, ChangeNotifier/Riverpod state controllers, widget lifecycle management with AppLifecycleListener, audio session coordination with package:audio_session, and integration with flutter_soloud. Use when the user asks how to structure recording state, handle app backgrounding/lifecycle, integrate with flutter_soloud, coordinate audio_session, or write clean, bug-free audio recording code.
 ---
 
@@ -299,7 +299,7 @@ try {
 ## Traps & Checklist
 
 - [ ] **Always use `PCMFormat.f32le`** if you plan to use `audioVisualizationEvents`, `getVolumeDb()`, or `setSilenceDetection()`.
-- [ ] **Never ignore buffer memory reuse** in `uint8ListStream` — clone incoming bytes with `Uint8List.fromList(data.rawData)` when holding or buffering.
+- [ ] **Call `stopStreamingData()` before `deinit()`** to receive the end of a stream: `deinit()` drops the audio not yet sent (less than one `uint8ListStream` event).
 - [ ] **Always call `stopRecording()`** before calling `stop()` or `deinit()`.
 - [ ] **Never pass a hardcoded file path on Web** — Web ignores `completeFilePath` and triggers a browser download on `stopRecording()`.
 - [ ] **Dispose listeners and streams** (`StreamSubscription.cancel()`) in widget `dispose()` methods.

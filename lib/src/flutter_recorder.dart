@@ -138,8 +138,14 @@ interface class Recorder {
   /// With [StreamingFormat.pcm] each event holds 2048 frames in the format
   /// and channels given to [init]. With [StreamingFormat.opus] each event is
   /// one Opus packet of 20 ms, prefixed with its length (see
-  /// [startStreamingData]). When the streaming stops, the audio captured
-  /// after the last event (less than one event) is not delivered.
+  /// [startStreamingData]).
+  ///
+  /// The end of a stream is delivered: when [stopStreamingData] is called, or
+  /// [startStreamingData] starts another stream in its place, what is left
+  /// comes as a last event, a shorter PCM chunk or the last Opus packets
+  /// padded with silence, before any event of the new stream. It arrives
+  /// after the call returns. [deinit] without [stopStreamingData] first
+  /// drops it. [setLoopback] does not end the stream.
   Stream<AudioDataContainer> get uint8ListStream =>
       _recorder.impl.uint8ListStream;
 
@@ -364,6 +370,9 @@ interface class Recorder {
   }
 
   /// Stop streaming data.
+  ///
+  /// The audio not yet sent (less than one event) comes on [uint8ListStream]
+  /// as a last event, after this call returns.
   void stopStreamingData() {
     if (!_isInitialized) {
       _log.warning(() => 'stopStreamingData(): recorder is not initialized.');

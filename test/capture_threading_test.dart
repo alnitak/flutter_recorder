@@ -178,25 +178,36 @@ void main() {
       }
     });
 
-    // The device is opened again when the loopback is switched. The streaming
-    // and the visualization went on, the recording was closed.
-    test('a recording stays open while the device is opened again', () {
+    // The device is opened again when the loopback is switched. The recording
+    // was closed; the stream was ended, its last chunk cut short, and started
+    // again. Both go on now.
+    test('a recording and the streaming stay open while the device is opened '
+        'again', () {
       final reinit = _function(source, 'CaptureErrors Capture::reinitDevice(');
-      final kept = reinit.indexOf('mKeepRecording = true;');
+      final kept = reinit.indexOf('mReopening = true;');
       final opened = reinit.indexOf('init(mFilters,');
       expect(kept, greaterThanOrEqualTo(0));
       expect(opened, greaterThan(kept));
-      expect(reinit.indexOf('mKeepRecording = false;'), greaterThan(opened));
-      // Without a device there is nothing to record from.
+      expect(reinit.indexOf('mReopening = false;'), greaterThan(opened));
+      expect(reinit, isNot(contains('startStreamingData(')));
+      // Without a device there is nothing to record or stream from.
       expect(
         reinit,
         contains(
-          RegExp(r'if \(err != captureNoError\) \{\s*closeRecording\(\);'),
+          RegExp(
+            r'if \(err != captureNoError\) \{\s*stopStreamingData\(\);'
+            r'\s*closeRecording\(\);',
+          ),
         ),
       );
+      final dispose = _function(source, 'void Capture::dispose(');
       expect(
-        _function(source, 'void Capture::dispose('),
-        contains(RegExp(r'if \(!mKeepRecording\)\s*closeRecording\(\);')),
+        dispose,
+        contains(RegExp(r'if \(!mReopening\)\s*stopStreamingData\(\);')),
+      );
+      expect(
+        dispose,
+        contains(RegExp(r'if \(!mReopening\)\s*closeRecording\(\);')),
       );
     });
 

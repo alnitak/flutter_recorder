@@ -168,9 +168,9 @@ private:
   /// true when the capture device is initialized. The audio thread reads it.
   std::atomic<bool> mInited;
 
-  /// Set by reinitDevice(): the recording stays open while the device is
-  /// closed and opened again.
-  bool mKeepRecording;
+  /// Set by reinitDevice() while it closes the device and opens it again:
+  /// the recording and the streaming go on with the device it opens.
+  bool mReopening;
 
   /// true when the capture owns an explicit miniaudio context.
   bool mUsesContext;

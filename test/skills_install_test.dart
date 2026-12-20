@@ -134,12 +134,12 @@ void main() {
     test('detects stale versions and updates them', () async {
       await installSkills(projectRoot: tempDir, skillsRoot: skillsRoot);
 
-      // Modify one installed skill to have version: 0
+      // Modify one installed skill to have version: 0, whatever its own is.
       final file = File.fromUri(
         tempDir.uri.resolve('.agents/skills/flutter-recorder-idioms/SKILL.md'),
       );
       final content = file.readAsStringSync().replaceFirst(
-        'version: 1',
+        RegExp(r'^version: \d+$', multiLine: true),
         'version: 0',
       );
       file.writeAsStringSync(content);

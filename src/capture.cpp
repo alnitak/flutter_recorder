@@ -66,6 +66,33 @@ std::unique_ptr<std::vector<unsigned char>> streamBuffer;
 /// they replace them.
 FastMutex streamMutex;
 
+/// Sends what a stream that ends holds and has not sent: the PCM frames that
+/// do not fill a chunk, as a last, shorter chunk; for Opus the frames that do
+/// not fill a packet, followed by as much silence as the encoder is late, so
+/// that a decoder gives the end of the audio. Called with [streamMutex] held,
+/// before the stream is replaced or stopped: nothing of a stream started in
+/// its place is sent before it.
+static void sendRestOfStream(std::vector<unsigned char> *buffer,
+                             OpusEncoderPipeline *pipeline) {
+  // The packets of the Opus pipeline go through its onPacket, which loads
+  // the callback itself.
+  if (pipeline != nullptr && pipeline->frames() > 0)
+    pipeline->flush(pipeline->lookahead());
+  if (buffer == nullptr || buffer->empty())
+    return;
+  auto *sendChunk = nativeStreamDataCallback.load();
+  if (sendChunk != nullptr) {
+    // A copy for Dart, which frees it (the trampoline frees it if it cannot
+    // hand it over).
+    auto *chunk = static_cast<unsigned char *>(std::malloc(buffer->size()));
+    if (chunk != nullptr) {
+      std::memcpy(chunk, buffer->data(), buffer->size());
+      sendChunk(chunk, static_cast<int>(buffer->size()));
+    }
+  }
+  buffer->clear();
+}
+
 /// Held by the audio thread while it uses [circularBuffer] and the writers of
 /// the recording, and by the calls that start, pause or stop the recording
 /// or replace the buffer.
@@ -404,7 +431,7 @@ Capture::Capture()
       isRecording(false), isRecordingPaused(false), isStreamingData(false),
       recordingFormat(recordingFormatWav), streamingFormat(streamingFormatPcm),
       isLoopbackEnabled(false), mFilters(nullptr), mInited(false),
-      mKeepRecording(false), mUsesContext(false), mEnumContextInited(false) {
+      mReopening(false), mUsesContext(false), mEnumContextInited(false) {
   // No device yet: no channels and no sample rate, until init().
   deviceConfig = ma_device_config_init(ma_device_type_capture);
 }
@@ -638,8 +665,10 @@ void Capture::dispose() {
   mInited = false;
 
   stop();
-  stopStreamingData();
-  stopRecording();
+  // reinitDevice() keeps the streaming and the recording for the device it
+  // opens next: the stream is not ended, and no chunk is cut short.
+  if (!mReopening)
+    stopStreamingData();
 
   ma_device_uninit(&device);
   if (mUsesContext) {
@@ -648,13 +677,8 @@ void Capture::dispose() {
   }
 
   Analyzer::instance().setVisualizationEnabled(false);
-  // reinitDevice() keeps the recording for the device it opens next.
-  if (!mKeepRecording)
+  if (!mReopening)
     closeRecording();
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
 }
 
 bool Capture::isInited() { return mInited; }
@@ -725,6 +749,10 @@ void Capture::startStreamingData(StreamingFormat streamingFormat) {
 
   {
     std::lock_guard<FastMutex> lock(streamMutex);
+    // A stream that is running ends here: what it holds is sent before any
+    // chunk of the new one.
+    if (isStreamingData)
+      sendRestOfStream(streamBuffer.get(), streamOpusPipeline.get());
     this->streamingFormat = streamingFormat;
     streamBuffer.swap(buffer);
     streamOpusPipeline.swap(pipeline);
@@ -739,6 +767,8 @@ void Capture::stopStreamingData() {
   std::unique_ptr<std::vector<unsigned char>> buffer;
   {
     std::lock_guard<FastMutex> lock(streamMutex);
+    if (isStreamingData)
+      sendRestOfStream(streamBuffer.get(), streamOpusPipeline.get());
     isStreamingData = false;
     streamBuffer.swap(buffer);
     streamOpusPipeline.swap(pipeline);
@@ -867,8 +897,6 @@ CaptureErrors Capture::reinitDevice() {
     return captureNoError;
 
   bool wasStarted = isDeviceStarted();
-  bool wasStreaming = isStreamingData;
-  StreamingFormat savedStreamingFormat = streamingFormat;
   bool wasVisEnabled = Analyzer::instance().isVisualizationEnabled();
   int visWindowSize = Analyzer::instance().windowSize();
   VisualizationKind visKind = Analyzer::instance().kind();
@@ -878,20 +906,16 @@ CaptureErrors Capture::reinitDevice() {
     stop();
   }
 
-  // A recording goes on with the device that is opened here, as the streaming
-  // and the visualization do: the audio has the same format. Without a
-  // device it is closed.
-  mKeepRecording = true;
+  // The recording and the streaming go on with the device that is opened
+  // here: the audio has the same format. Without a device they end.
+  mReopening = true;
   CaptureErrors err = init(mFilters, mDeviceID, mPcmFormat, mSampleRate,
                            mChannels, mAndroidInputPreset, mIosInputPreset);
-  mKeepRecording = false;
+  mReopening = false;
   if (err != captureNoError) {
+    stopStreamingData();
     closeRecording();
     return err;
-  }
-
-  if (wasStreaming) {
-    startStreamingData(savedStreamingFormat);
   }
 
   if (wasVisEnabled) {

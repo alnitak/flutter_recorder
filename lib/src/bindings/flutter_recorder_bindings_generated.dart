@@ -329,8 +329,10 @@ external void flutter_recorder_stop();
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_stopRecording();
 
-/// Stops the streaming. Audio captured after the last chunk sent (less
-/// than one chunk or packet) is dropped.
+/// Stops the streaming. What is left is sent first, from this call: the
+/// PCM frames that do not fill a chunk as a last, shorter chunk; for Opus
+/// the last packets, padded with silence. startStreamingData() does the
+/// same with a stream running, before the first chunk of the new one.
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_stopStreamingData();
 

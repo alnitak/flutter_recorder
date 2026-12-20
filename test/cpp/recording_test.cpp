@@ -34,6 +34,12 @@
 //            callbacks, never all in one, and the file is the same: also
 //            when a silence, a stop, a pause, a new number of seconds or the
 //            end of silence detection comes while they are being written.
+//   tail     the stream delivers every frame it is given: the PCM frames
+//            that do not fill a chunk come as a last, shorter chunk when the
+//            streaming stops, or before the first chunk of a stream started
+//            in its place; a stream of whole chunks ends with no empty one;
+//            the device opened again (setLoopback) cuts no chunk short; the
+//            last Opus packets carry the end of the audio.
 //
 // No audio hardware: miniaudio is built with its null backend alone, which
 // gives Capture::init() a device that is never started.
@@ -1003,6 +1009,177 @@ static void testPreRoll()
     checkPhases(p, "Opus, a silence before the 5 s kept are written");
 }
 
+// The chunks the stream delivered, in order. Freed as Dart frees them.
+static std::vector<std::vector<unsigned char>> gChunks;
+
+static void onChunk(const unsigned char *data, const int length)
+{
+    gChunks.emplace_back(data, data + length);
+    std::free(const_cast<unsigned char *>(data));
+}
+
+// Gives [frames] frames of [channels] channels to the capture, in callbacks
+// of at most [per] frames, and adds them to [given]: the loud samples of
+// sample(), or a tone of 440 Hz for [tone] (Opus takes the DC away).
+static void feedFrames(std::vector<float> &given, int channels, long frames, long &k,
+                       long per = kFrames, bool tone = false)
+{
+    std::vector<float> buffer;
+    while (frames > 0)
+    {
+        const long n = std::min(frames, per);
+        buffer.resize((size_t)n * channels);
+        for (long f = 0; f < n; f++, k++)
+            for (int c = 0; c < channels; c++)
+                buffer[(size_t)f * channels + c] =
+                    tone ? 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * (float)k / kRate)
+                         : sample(k * channels + c, true);
+        given.insert(given.end(), buffer.begin(), buffer.end());
+        data_callback(&gDevice, nullptr, buffer.data(), (ma_uint32)n);
+        frames -= n;
+    }
+}
+
+// The samples of the PCM chunks delivered.
+static std::vector<float> streamed()
+{
+    std::vector<float> all;
+    for (const auto &chunk : gChunks)
+    {
+        const size_t n = chunk.size() / sizeof(float);
+        const size_t at = all.size();
+        all.resize(at + n);
+        std::memcpy(all.data() + at, chunk.data(), n * sizeof(float));
+    }
+    return all;
+}
+
+static void testTail()
+{
+    const size_t chunkFrames = 2048; // STREAM_BUFFER_SIZE of src/capture.cpp
+    for (const int channels : {1, 2})
+    {
+        if (!openCapture(channels))
+            return;
+        nativeStreamDataCallback = onChunk;
+        const size_t frameBytes = sizeof(float) * channels;
+        std::vector<float> given;
+        long k = 0;
+
+        // Three chunks and 1312 frames, which come when the streaming stops.
+        gChunks.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 3 * (long)chunkFrames + 1312, k);
+        CHECK(gChunks.size() == 3, "%d ch: %zu chunks before the stop, not 3", channels, gChunks.size());
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 4, "%d ch: %zu chunks after the stop, not 4", channels, gChunks.size());
+        for (size_t i = 0; i < gChunks.size(); i++)
+            CHECK(gChunks[i].size() == (i < 3 ? chunkFrames : 1312) * frameBytes,
+                  "%d ch: chunk %zu has %zu bytes", channels, i, gChunks[i].size());
+        CHECK(streamed() == given, "%d ch: the chunks do not hold the frames given", channels);
+
+        // A whole number of chunks: the stop sends no empty one.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 2 * (long)chunkFrames, k, 1024);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 2, "%d ch: %zu chunks for two chunks of frames", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: whole chunks: the frames differ", channels);
+
+        // Started again while streaming: the rest of the first stream comes
+        // before the chunks of the second.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 1000, k);
+        gCapture.startStreamingData(streamingFormatPcm);
+        CHECK(gChunks.size() == 1 && gChunks[0].size() == 1000 * frameBytes,
+              "%d ch: started again: %zu chunks, not the 1000 frames of the first stream", channels, gChunks.size());
+        feedFrames(given, channels, (long)chunkFrames, k);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 2 && gChunks[1].size() == chunkFrames * frameBytes,
+              "%d ch: started again: %zu chunks at the end, not 2", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: started again: the frames differ", channels);
+
+        // The device opened again, as setLoopback() does: the stream goes on
+        // with it, and no chunk is cut short.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 1000, k);
+        gCapture.setLoopback(true);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%d ch: the device did not open again", channels);
+        CHECK(gChunks.empty(), "%d ch: %zu chunks sent when the device was opened again", channels, gChunks.size());
+        CHECK(gCapture.isStreamingData, "%d ch: the streaming ended when the device was opened again", channels);
+        feedFrames(given, channels, (long)chunkFrames - 1000, k);
+        gCapture.setLoopback(false);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%d ch: the device did not open a third time", channels);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 1 && gChunks[0].size() == chunkFrames * frameBytes,
+              "%d ch: device opened again: %zu chunks, not one whole one", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: device opened again: the frames differ", channels);
+
+        // Opus: packets of 20 ms; the last ones come when the streaming
+        // stops, with as much silence after the audio as the encoder is late,
+        // so that a decoder gives the end of it.
+        OpusEncoderPipeline probe;
+        CHECK(probe.init(ma_format_f32, channels, kRate) == captureNoError, "%d ch: no Opus encoder", channels);
+        const long lookahead = probe.lookahead();
+        const long packetFrames = 960;
+        const long fed = 7 * kFrames;
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatOpus);
+        feedFrames(given, channels, fed, k, kFrames, true);
+        CHECK((long)gChunks.size() == fed / packetFrames, "%d ch: %zu Opus packets before the stop", channels,
+              gChunks.size());
+        gCapture.stopStreamingData();
+        const long packets = (fed + lookahead + packetFrames - 1) / packetFrames;
+        CHECK((long)gChunks.size() == packets, "%d ch: %zu Opus packets after the stop, not %ld (lookahead %ld)",
+              channels, gChunks.size(), packets, lookahead);
+        int error = 0;
+        OpusDecoder *decoder = opus_decoder_create(kRate, channels, &error);
+        CHECK(decoder != nullptr, "%d ch: no Opus decoder", channels);
+        std::vector<float> decoded;
+        std::vector<float> frame((size_t)5760 * channels);
+        bool valid = decoder != nullptr;
+        for (const auto &chunk : gChunks)
+        {
+            if (chunk.size() < 5)
+            {
+                valid = false;
+                continue;
+            }
+            const uint32_t length = chunk[0] | (chunk[1] << 8) | (chunk[2] << 16) | ((uint32_t)chunk[3] << 24);
+            const int n = length + 4 == chunk.size() && decoder != nullptr
+                              ? opus_decode_float(decoder, chunk.data() + 4, (opus_int32)length, frame.data(), 5760, 0)
+                              : -1;
+            if (n != packetFrames)
+            {
+                valid = false;
+                continue;
+            }
+            for (int i = 0; i < n; i++)
+                decoded.push_back(frame[(size_t)i * channels]);
+        }
+        if (decoder != nullptr)
+            opus_decoder_destroy(decoder);
+        CHECK(valid, "%d ch: an Opus packet without its length, or one that does not decode to 20 ms", channels);
+        // The last 10 ms of the tone, where a decoder gives them.
+        double energy = 0;
+        long counted = 0;
+        for (long i = lookahead + fed - kFrames; i < lookahead + fed && i < (long)decoded.size(); i++, counted++)
+            energy += (double)decoded[(size_t)i] * decoded[(size_t)i];
+        CHECK(counted == kFrames && std::sqrt(energy / kFrames) > 0.1,
+              "%d ch: the end of the tone is not in the Opus stream (%ld frames, RMS %.3f)", channels, counted,
+              counted > 0 ? std::sqrt(energy / counted) : 0.0);
+
+        gCapture.dispose();
+        nativeStreamDataCallback = nullptr;
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -1027,6 +1204,7 @@ int main(int argc, char **argv)
         {"level", testLevel},
         {"seconds", testSeconds},
         {"preroll", testPreRoll},
+        {"tail", testTail},
     };
     const char *only = argc > 2 ? argv[2] : nullptr;
     bool ran = false;
