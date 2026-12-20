@@ -116,7 +116,8 @@ flutter_recorder/
 ├── build_all_web.sh              # Runs the three web scripts
 │
 ├── test/                         # Dart tests
-│   └── cpp/                      # Standalone C++ harnesses, built and run by the Dart tests
+│   ├── cpp/                      # Standalone C++ harnesses, built and run by the Dart tests
+│   └── js/                       # Node scripts that call the WebAssembly modules of web/
 │
 ├── example/                      # Example application
 │   ├── lib/
@@ -291,7 +292,7 @@ export CPATH="$(clang -v 2>&1 | grep "Selected GCC installation" | rev | cut -d'
 dart run tool/ffigen.dart
 ```
 
-A function added to the header is exported by the web build too (`FFI_PLUGIN_EXPORT` marks it as used): rebuild the web module and declare the function in `lib/src/bindings/js_extension.dart`.
+A function added to the header is exported by the web build too (`FFI_PLUGIN_EXPORT` marks it as used): rebuild the web module and declare the function in `lib/src/bindings/js_extension.dart`. The same when the parameters of a function change: the modules are built with assertions, and a call with another number of arguments aborts them (`test/web_build_test.dart` compares the three).
 
 ### Xiph Libraries
 Ogg, Opus and SpeexDSP are prebuilt and checked in for each platform (`android/libs/<abi>`, `ios/Frameworks`, `macos/libs`, `linux/libs`, `windows/libs`), with an `fr_` prefix where they are shared libraries so that they do not collide with other plugins. `xiph/build_*.sh` rebuild them. On desktop an app can link the system libraries instead, with a user define in its `pubspec.yaml`:
@@ -350,7 +351,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `darwin_engine_lifecycle_test.dart` — the iOS/macOS engine handshake of `darwin_engine_lifecycle.dart`, against a mocked method channel.
   - `engine_teardown_test.dart` — builds and runs `test/cpp/engine_teardown_test.cpp` (macOS and Linux) in a plain build (miniaudio's assertions on), a release build and a ThreadSanitizer build.
   - `echo_cancellation_metadata_test.dart` — `EchoCancellationEnum` indices, parameter count and ranges.
-  - `ffi_memory_test.dart` — reads `recorder_io.dart`: the callables are retired before they are closed, and the path given to `startRecording` is freed. Calls `listCaptureDevices()` thousands of times and checks that the C heap in use does not grow (`malloc_zone_statistics` on macOS, `mallinfo2` on Linux; skipped elsewhere).
+  - `ffi_memory_test.dart` — reads `recorder_io.dart`: the callables are retired before they are closed, and the path given to `startRecording` is freed. Calls `listCaptureDevices()` and `getFilterParamNames()` thousands of times and checks that the C heap in use does not grow (`malloc_zone_statistics` on macOS, `mallinfo2` on Linux; skipped elsewhere).
   - `echo_cancellation_test.dart` — a NaN or infinite filter parameter set from Dart changes nothing; on macOS it builds and runs `test/cpp/echo_cancellation_test.cpp` with ASan/UBSan, with the flags of the build hook and with those of Android.
   - `opensl_capture_shutdown_test.dart` — reads `src/miniaudio.h` for the order in which the OpenSL capture is stopped.
   - `recorder_device_notification_test.dart` — `RecorderDeviceNotification` values and the notification stream.
@@ -358,7 +359,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `recording_test.dart` — builds and runs `test/cpp/circular_buffer_test.cpp` (not on Windows) and, on macOS, `test/cpp/recording_test.cpp`, both with ASan/UBSan (with `max_allocation_size_mb=256`), and its `seconds` case again with the flags of Android; reads `src/` for the contracts of the recording and of silence detection.
   - `skills_install_test.dart` — the installer of the agent skills (`bin/skills.dart`).
   - `system_xiph_test.dart` — on Linux and macOS, runs the build hook with `<os>_use_system_xiph`; skipped unless `pkg-config` finds `ogg`, `opus` and `speexdsp`.
-  - `web_build_test.dart` — the two glue files checked into `web/` have what the Dart code reads, and the options `web/compile_wasm.sh` must keep (no `EXPORT_ALL`, `emmalloc` for the multi-threaded build, `ASYNCIFY` only there).
+  - `web_build_test.dart` — the two glue files checked into `web/` have what the Dart code reads, and the options `web/compile_wasm.sh` must keep (no `EXPORT_ALL`, `emmalloc` for the multi-threaded build, `ASYNCIFY` only there). Each function of `src/flutter_recorder.h` takes, in both modules and in `js_extension.dart`, the number of arguments the header gives it: the modules are built with `ASSERTIONS`, which abort on a call with another number, so a module not rebuilt after a signature changed fails here. When `node` is installed, runs `test/js/web_param_names.js` against both modules.
   - `visualization_lifetime_test.dart` — builds and runs `test/cpp/visualization_lifetime_test.cpp` (macOS and Linux) with ASan/UBSan, and LeakSanitizer on Linux.
   - `windows_native_loading_test.dart` — on Windows, the library and its bundled DLLs load.
 - **Test helpers** (`test/helpers/`): `native_harness.dart` builds a harness of `test/cpp/` with every plugin source of `src/` and miniaudio's null backend alone, in a plain, AddressSanitizer + UBSan, ThreadSanitizer, release or Android-flags build, and runs it with a time limit. macOS links the Xiph libraries of `macos/libs`; Linux the system ones through `pkg-config` (or `linux/libs` on x86-64). Not on Windows. The ThreadSanitizer build uses clang on Linux when it is installed: with GCC's libtsan, any `setjmp` ends with SIGILL where glibc is built for Branch Target Identification (Fedora on Apple silicon). Such harnesses include `test/cpp/plugin_harness.h` (the C API, the audio callback, a watchdog that turns a hang into an exit code).
@@ -374,6 +375,8 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `echo_cancellation_test.cpp` — the parameters of the Echo Cancellation filter (NaN and infinite values ignored, finite ones clamped) and the values `Filters` keeps for it. Links the SpeexDSP of `macos/libs`. Run by `test/echo_cancellation_test.dart`.
   - `visualization_lifetime_test.cpp` — reads queued visualization packets after the call that stops the visualization, resizes it, or stops the device, as a `NativeCallable.listener` does, and frees them. Run by `test/visualization_lifetime_test.dart`.
   - `recording_test.cpp` — plays the audio thread: calls `data_callback()` with a known signal and reads the WAV and Ogg Opus files back (silence, pre-roll, pause, restart; `seconds`: the bounds of `setSecondsOfAudioToWriteBefore`; `preroll`: 5 s kept are written over the next callbacks, never all in one, also when a silence, a stop, a pause, new seconds or the end of silence detection comes in between). Links `src/capture.cpp` and the writers with only miniaudio's null backend. Run by `test/recording_test.dart`.
+- **Node scripts** (`test/js/`), run with the modules checked into `web/`:
+  - `web_param_names.js` — calls `_flutter_recorder_getFilterParamNames` as `recorder_web.dart` does, with an array of one pointer per parameter or shorter: the count, the names, and nothing written past the array. Run by `test/web_build_test.dart`, for both modules.
 
 Sanitizers: AddressSanitizer + UBSan (`-fsanitize=address,undefined`) and ThreadSanitizer are separate builds. ThreadSanitizer builds: `callback_retire_test.cpp`, `api_race_test.cpp`, `engine_teardown_test.cpp`.
 

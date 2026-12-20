@@ -63,17 +63,23 @@ external void flutter_recorder_freeListCaptureDevices(
   int n_devices,
 );
 
+/// Fills the first entries of [names], an array of [capacity] pointers,
+/// with the names of the parameters of [filterType], and their number in
+/// [paramsCount]; a parameter past [capacity] is left out. Each name is
+/// a block of its own: free it with flutter_recorder_nativeFree().
 @ffi.Native<
   ffi.Void Function(
     ffi.UnsignedInt,
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
     ffi.Pointer<ffi.Int>,
+    ffi.Int,
   )
 >()
 external void flutter_recorder_getFilterParamNames(
   int filterType,
   ffi.Pointer<ffi.Pointer<ffi.Char>> names,
   ffi.Pointer<ffi.Int> paramsCount,
+  int capacity,
 );
 
 @ffi.Native<ffi.Float Function(ffi.UnsignedInt, ffi.Int)>()

@@ -8,6 +8,7 @@
 #include "analyzer.h"
 #include "filters/filters.h"
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
@@ -688,10 +689,10 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_removeFilter(enum Recorder
     return mFilters.get()->removeFilter(filterType);
 }
 
-FFI_PLUGIN_EXPORT void flutter_recorder_getFilterParamNames(enum RecorderFilterType filterType, char **names, int *paramsCount)
+FFI_PLUGIN_EXPORT void flutter_recorder_getFilterParamNames(enum RecorderFilterType filterType, char **names, int *paramsCount, int capacity)
 {
     std::vector<std::string> pNames = mFilters.get()->getFilterParamNames(filterType);
-    *paramsCount = static_cast<int>(pNames.size());
+    *paramsCount = std::max(0, std::min(static_cast<int>(pNames.size()), capacity));
     // The caller gives the array and frees each name.
     for (int i = 0; i < *paramsCount; i++)
     {

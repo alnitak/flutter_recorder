@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter_recorder/flutter_recorder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The names the Dart code reads from the `RecorderModule` object.
@@ -18,6 +19,70 @@ Set<String> _namesReadByDart() {
 /// Whether [glue] puts [name] on the module object.
 bool _isOnModule(String glue, String name) =>
     RegExp('Module\\["${RegExp.escape(name)}"\\]\\s*=[^=]').hasMatch(glue);
+
+/// The number of parameters in the comma-separated list [parameters].
+int _count(String parameters) {
+  final list = parameters.trim();
+  if (list.isEmpty || list == 'void') return 0;
+  return list.split(',').where((p) => p.trim().isNotEmpty).length;
+}
+
+/// The functions of `src/flutter_recorder.h`, with their number of
+/// parameters.
+Map<String, int> _declaredByHeader() {
+  final header = File('src/flutter_recorder.h').readAsStringSync();
+  final pattern = RegExp(
+    r'FFI_PLUGIN_EXPORT\s[^;{]*?\b(flutter_recorder_\w+)\s*\(([^)]*)\)\s*;',
+  );
+  return {
+    for (final match in pattern.allMatches(header))
+      match.group(1)!: _count(match.group(2)!),
+  };
+}
+
+/// The functions of the module the Dart code calls, with the number of
+/// arguments it passes them.
+Map<String, int> _calledByDart() {
+  final pattern = RegExp(
+    r"@JS\('RecorderModule\._(flutter_recorder_\w+)'\)\s*"
+    r'external\s+[\w<>?]+\s+\w+\(([^)]*)\)',
+  );
+  return {
+    for (final match in pattern.allMatches(
+      File('lib/src/bindings/js_extension.dart').readAsStringSync(),
+    ))
+      match.group(1)!: _count(match.group(2)!),
+  };
+}
+
+/// The functions of the module in [glue], with the number of arguments the
+/// module takes. A build with assertions aborts on a call with another
+/// number.
+Map<String, int> _takenByModule(String glue) {
+  final pattern = RegExp(
+    r'createExportWrapper\("(flutter_recorder_\w+)",[^,]*,\s*(\d+)\)',
+  );
+  return {
+    for (final match in pattern.allMatches(glue))
+      match.group(1)!: int.parse(match.group(2)!),
+  };
+}
+
+/// The body of the Dart method whose declaration starts with [signature].
+String _method(String text, String signature) {
+  final start = text.indexOf(signature);
+  expect(start, isNot(-1), reason: signature);
+  return text.substring(start, text.indexOf('\n  }\n', start));
+}
+
+/// Whether [executable] is installed.
+Future<bool> _has(String executable) async {
+  try {
+    return (await Process.run(executable, const ['--version'])).exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
 
 void main() {
   const builds = {
@@ -42,6 +107,24 @@ void main() {
         );
       });
 
+      // The module is checked in: built before a parameter was added to a
+      // function of the header, it aborts at the first call of the
+      // function with the new number of arguments.
+      test('the $build module takes the arguments of the header', () {
+        final taken = _takenByModule(File(path).readAsStringSync());
+        final declared = _declaredByHeader();
+        expect(declared, contains('flutter_recorder_getFilterParamNames'));
+        expect(
+          {
+            for (final MapEntry(key: name, value: count) in declared.entries)
+              if (taken[name] != count)
+                name: (header: count, module: taken[name]),
+          },
+          isEmpty,
+          reason: 'build it again with web/compile_wasm.sh: $path',
+        );
+      });
+
       test('the $build glue loads without reading the memory', () {
         // A pthread worker and the AudioWorklet are given the memory after
         // the glue has loaded, and growMemViews() reads it. The glue has such
@@ -55,6 +138,65 @@ void main() {
           reason: path,
         );
       });
+    }
+
+    test('the Dart code passes the arguments of the header', () {
+      final called = _calledByDart();
+      final declared = _declaredByHeader();
+      expect(called, contains('flutter_recorder_getFilterParamNames'));
+      expect({
+        for (final MapEntry(key: name, value: count) in called.entries)
+          if (declared[name] != count)
+            name: (dart: count, header: declared[name]),
+      }, isEmpty);
+    });
+
+    // The module writes one pointer for each parameter into the array it is
+    // given, and each name is a block of its own.
+    test('the names of the filter parameters are read from the array', () {
+      final method = _method(
+        File('lib/src/bindings/recorder_web.dart').readAsStringSync(),
+        'List<String> getFilterParamNames(',
+      );
+      expect(method, contains('final capacity = filterType.numParameters;'));
+      expect(method, contains('wasmMalloc(capacity * 4)'));
+      expect(
+        RegExp(
+          r'wasmGetFilterParamNames\(\s*filterType\.value,\s*namesPtr,'
+          r'\s*paramsCountPtr,\s*capacity,?\s*\)',
+        ).hasMatch(method),
+        isTrue,
+      );
+      expect(method, contains("wasmGetI32Value(namesPtr + i * 4, '*')"));
+      expect(method, contains('wasmFree(namePtr);'));
+    });
+
+    // The array is as long as the binding makes it, or shorter: the module
+    // writes no pointer past the capacity it is given.
+    for (final MapEntry(key: build, value: path) in builds.entries) {
+      for (final filter in RecorderFilterType.values) {
+        for (final slots in {filter.numParameters, 1}) {
+          test('the $build module gives the names of the $filter parameters '
+              'in $slots pointers', () async {
+            if (!await _has('node')) {
+              markTestSkipped('needs node');
+              return;
+            }
+            final result = await Process.run('node', [
+              'test/js/web_param_names.js',
+              path,
+              '${filter.value}',
+              '${filter.numParameters}',
+              '$slots',
+            ]);
+            expect(
+              result.exitCode,
+              0,
+              reason: '${result.stdout}\n${result.stderr}',
+            );
+          });
+        }
+      }
     }
 
     test('the build script does not link with EXPORT_ALL', () {

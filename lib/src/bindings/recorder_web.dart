@@ -593,16 +593,24 @@ class RecorderWeb extends RecorderImpl {
 
   @override
   List<String> getFilterParamNames(RecorderFilterType filterType) {
-    final namesPtr = wasmMalloc(4);
+    // An array of pointers (4 bytes in wasm32), one for each parameter, and
+    // one int.
+    final capacity = filterType.numParameters;
+    final namesPtr = wasmMalloc(capacity * 4);
     final paramsCountPtr = wasmMalloc(4);
-    wasmGetFilterParamNames(filterType.value, namesPtr, paramsCountPtr);
-    final namesPtr2 = wasmGetI32Value(namesPtr, '*');
+    wasmGetFilterParamNames(
+      filterType.value,
+      namesPtr,
+      paramsCountPtr,
+      capacity,
+    );
     final paramsCount = wasmGetI32Value(paramsCountPtr, '*');
     final names = <String>[];
     for (var i = 0; i < paramsCount; i++) {
-      final namePtr = wasmGetI32Value(namesPtr2 + i * 4, '*');
-      final name = wasmUtf8ToString(namePtr);
-      names.add(name);
+      final namePtr = wasmGetI32Value(namesPtr + i * 4, '*');
+      names.add(wasmUtf8ToString(namePtr));
+      // Each name was allocated by the module.
+      wasmFree(namePtr);
     }
     wasmFree(namesPtr);
     wasmFree(paramsCountPtr);

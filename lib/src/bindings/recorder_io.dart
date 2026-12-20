@@ -624,26 +624,26 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   List<String> getFilterParamNames(RecorderFilterType filterType) {
-    final ffi.Pointer<ffi.Pointer<ffi.Char>> names = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Char>>>() * 30,
-    );
-    final ffi.Pointer<ffi.Int> paramsCount = calloc(ffi.sizeOf<ffi.Int>());
-    bindings.flutter_recorder_getFilterParamNames(
-      filterType.value,
-      names,
-      paramsCount,
-    );
-    final List<String> ret = [];
-    for (var i = 0; i < paramsCount.value; i++) {
-      final s1 = (names + i).value;
-      final s = s1.cast<Utf8>().toDartString();
-      ret.add(s);
-      bindings.flutter_recorder_nativeFree(s1.cast<ffi.Void>());
-    }
-    calloc
-      ..free(names)
-      ..free(paramsCount);
-    return ret;
+    return using((Arena arena) {
+      final capacity = filterType.numParameters;
+      final names = arena<ffi.Pointer<ffi.Char>>(capacity);
+      final paramsCount = arena<ffi.Int>();
+      bindings.flutter_recorder_getFilterParamNames(
+        filterType.value,
+        names,
+        paramsCount,
+        capacity,
+      );
+      final ret = <String>[];
+      for (var i = 0; i < paramsCount.value; i++) {
+        final name = names[i];
+        ret.add(name.cast<Utf8>().toDartString());
+        // Each name was allocated by the native side; the array is the
+        // arena's.
+        bindings.flutter_recorder_nativeFree(name.cast<ffi.Void>());
+      }
+      return ret;
+    });
   }
 
   @override

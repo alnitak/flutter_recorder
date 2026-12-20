@@ -148,4 +148,31 @@ void main() {
     // Before M1 was fixed: 3,584 bytes per call on macOS.
     expect(perCall, lessThan(64), reason: '$perCall bytes per call');
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  // The native side writes one name for each parameter, each a block of its
+  // own, into an array the binding allocates. The filters need no device.
+  test('the names of the filter parameters leave the C heap as it found '
+      'it', () {
+    final recorder = Recorder.instance;
+    for (final filter in RecorderFilterType.values) {
+      final names = recorder.getFilterParamNames(filter);
+      expect(names, hasLength(filter.numParameters), reason: '$filter');
+      expect(names.where((name) => name.isEmpty), isEmpty, reason: '$filter');
+    }
+
+    final heapInUse = _heapInUse();
+    if (heapInUse == null) {
+      markTestSkipped('the C heap is read on macOS and on Linux (glibc)');
+      return;
+    }
+    const calls = 3000;
+    final before = heapInUse();
+    for (var i = 0; i < calls; i++) {
+      for (final filter in RecorderFilterType.values) {
+        recorder.getFilterParamNames(filter);
+      }
+    }
+    final perCall = (heapInUse() - before) / calls;
+    expect(perCall, lessThan(64), reason: '$perCall bytes per call');
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }

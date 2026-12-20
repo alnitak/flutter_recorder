@@ -7,6 +7,7 @@
 - fix: `listCaptureDevices()` leaked about 3.5 KB at every call, and could write past its buffers when the system reported many devices (more than 50 on the web).
 - fix: with silence detection and `setSecondsOfAudioToWriteBefore()`, the seconds kept from before a sound are written over the following moments instead of all at once, which could drop audio, most of all with Ogg Opus recordings.
 - fix: `setSecondsOfAudioToWriteBefore()` with a very large or infinite value could crash the app. The value is now at most 60 seconds, and NaN or infinite values are ignored.
+- fix web: `getFilterParamNames()` returned wrong or empty names and corrupted memory; with the Auto Gain filter it could hang the page.
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 
 ## 2.1.1 (20 Dec 2026)
