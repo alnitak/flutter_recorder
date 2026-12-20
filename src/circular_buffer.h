@@ -102,6 +102,16 @@ public:
         return poppedValues;
     }
 
+    /// Drops up to [numValues] of the oldest values. Allocates nothing.
+    void drop(unsigned int numValues)
+    {
+        if (maxSize == 0)
+            return;
+        numValues = std::min(numValues, currentSize);
+        head = (head + numValues) % maxSize;
+        currentSize -= numValues;
+    }
+
     /// Drops every value. Allocates nothing.
     void clear()
     {

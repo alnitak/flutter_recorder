@@ -327,37 +327,29 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
           userData->streamOpusPipeline->push(pInput, frameCount);
         }
       } else if (streamBuffer) {
-        const unsigned char *data = (const unsigned char *)pInput;
-        // Calculate total size in bytes considering frame size
-        int frameSize =
-            userData->bytesPerSample * userData->deviceConfig.capture.channels;
-        int dataSize = frameCount * frameSize;
-
-        // Add new data to the stream buffer
-        streamBuffer->insert(streamBuffer->end(), data, data + dataSize);
-
-        // Calculate target buffer size in bytes
-        int targetBufferSize = STREAM_BUFFER_SIZE * frameSize;
-
-        // If we've reached the target buffer size, send the data
-        if (streamBuffer->size() >= targetBufferSize) {
+        // Chunks of STREAM_BUFFER_SIZE frames. The buffer, reserved for one
+        // chunk, never holds more: it is filled up to a chunk, which is sent,
+        // and filled again with the rest of the block.
+        const size_t frameSize = static_cast<size_t>(userData->bytesPerSample) *
+                                 userData->deviceConfig.capture.channels;
+        const size_t chunkSize = STREAM_BUFFER_SIZE * frameSize;
+        const unsigned char *data = static_cast<const unsigned char *>(pInput);
+        size_t left = chunkSize == 0 ? 0 : frameCount * frameSize;
+        while (left > 0) {
+          const size_t take = std::min(left, chunkSize - streamBuffer->size());
+          streamBuffer->insert(streamBuffer->end(), data, data + take);
+          data += take;
+          left -= take;
+          if (streamBuffer->size() < chunkSize)
+            break;
           // A copy for Dart, which frees it with flutter_recorder_nativeFree
           // (the trampoline frees it if it cannot hand it over).
-          auto *dataCopy =
-              static_cast<unsigned char *>(std::malloc(targetBufferSize));
-          if (dataCopy != nullptr) {
-            memcpy(dataCopy, streamBuffer->data(), targetBufferSize);
-            sendChunk(dataCopy, targetBufferSize);
+          auto *chunk = static_cast<unsigned char *>(std::malloc(chunkSize));
+          if (chunk != nullptr) {
+            memcpy(chunk, streamBuffer->data(), chunkSize);
+            sendChunk(chunk, static_cast<int>(chunkSize));
           }
-
-          // Remove sent data and keep remaining data
-          if (streamBuffer->size() > targetBufferSize) {
-            std::vector<unsigned char> remaining(
-                streamBuffer->begin() + targetBufferSize, streamBuffer->end());
-            *streamBuffer = std::move(remaining);
-          } else {
-            streamBuffer->clear();
-          }
+          streamBuffer->clear();
         }
       }
     }
@@ -693,51 +685,64 @@ CaptureErrors Capture::start() {
 void Capture::stop() { ma_device_stop(&device); }
 
 void Capture::startStreamingData(StreamingFormat streamingFormat) {
-  std::lock_guard<FastMutex> lock(streamMutex);
-  this->streamingFormat = streamingFormat;
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
+  // Built before the lock is taken, and the previous ones destroyed after it
+  // is released: the audio thread waits for this lock.
+  std::unique_ptr<OpusEncoderPipeline> pipeline;
+  std::unique_ptr<std::vector<unsigned char>> buffer;
+  bool ready = true;
   if (streamingFormat == streamingFormatOpus) {
-    streamOpusPipeline = std::make_unique<OpusEncoderPipeline>();
-    CaptureErrors err = streamOpusPipeline->init(deviceConfig.capture.format,
-                                                 deviceConfig.capture.channels,
-                                                 deviceConfig.sampleRate);
-    if (err != captureNoError) {
-      streamOpusPipeline.reset();
-      return;
+    pipeline = std::make_unique<OpusEncoderPipeline>();
+    if (pipeline->init(deviceConfig.capture.format,
+                       deviceConfig.capture.channels,
+                       deviceConfig.sampleRate) != captureNoError) {
+      pipeline.reset();
+      ready = false;
+    } else {
+      pipeline->onPacket = [](const unsigned char *packet, int packetSize) {
+        // Loaded once: the callbacks can be retired between a test and a call.
+        auto *sendChunk = nativeStreamDataCallback.load();
+        if (sendChunk == nullptr)
+          return;
+        // Freed by Dart with flutter_recorder_nativeFree, or by the trampoline.
+        auto *data = static_cast<unsigned char *>(std::malloc(packetSize + 4));
+        if (data == nullptr)
+          return;
+        data[0] = static_cast<unsigned char>(packetSize & 0xFF);
+        data[1] = static_cast<unsigned char>((packetSize >> 8) & 0xFF);
+        data[2] = static_cast<unsigned char>((packetSize >> 16) & 0xFF);
+        data[3] = static_cast<unsigned char>((packetSize >> 24) & 0xFF);
+        std::memcpy(data + 4, packet, packetSize);
+        sendChunk(data, packetSize + 4);
+      };
     }
-    streamOpusPipeline->onPacket = [](const unsigned char *packet,
-                                      int packetSize) {
-      // Loaded once: the callbacks can be retired between a test and a call.
-      auto *sendChunk = nativeStreamDataCallback.load();
-      if (sendChunk == nullptr)
-        return;
-      // Freed by Dart with flutter_recorder_nativeFree, or by the trampoline.
-      auto *data = static_cast<unsigned char *>(std::malloc(packetSize + 4));
-      if (data == nullptr)
-        return;
-      data[0] = static_cast<unsigned char>(packetSize & 0xFF);
-      data[1] = static_cast<unsigned char>((packetSize >> 8) & 0xFF);
-      data[2] = static_cast<unsigned char>((packetSize >> 16) & 0xFF);
-      data[3] = static_cast<unsigned char>((packetSize >> 24) & 0xFF);
-      std::memcpy(data + 4, packet, packetSize);
-      sendChunk(data, packetSize + 4);
-    };
+  } else {
+    // One chunk: the audio thread fills it and empties it.
+    buffer = std::make_unique<std::vector<unsigned char>>();
+    buffer->reserve(STREAM_BUFFER_SIZE * static_cast<size_t>(bytesPerSample) *
+                    deviceConfig.capture.channels);
   }
-  streamBuffer = std::make_unique<std::vector<unsigned char>>();
-  streamBuffer->reserve(STREAM_BUFFER_SIZE * 6);
-  isStreamingData = true;
+
+  {
+    std::lock_guard<FastMutex> lock(streamMutex);
+    this->streamingFormat = streamingFormat;
+    streamBuffer.swap(buffer);
+    streamOpusPipeline.swap(pipeline);
+    // As before: a pipeline that fails to start streams nothing.
+    if (ready)
+      isStreamingData = true;
+  }
 }
 
 void Capture::stopStreamingData() {
-  std::lock_guard<FastMutex> lock(streamMutex);
-  isStreamingData = false;
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
+  std::unique_ptr<OpusEncoderPipeline> pipeline;
+  std::unique_ptr<std::vector<unsigned char>> buffer;
+  {
+    std::lock_guard<FastMutex> lock(streamMutex);
+    isStreamingData = false;
+    streamBuffer.swap(buffer);
+    streamOpusPipeline.swap(pipeline);
+  }
+  // Destroyed here, without the lock.
 }
 
 void Capture::setSilenceDetection(bool enable) {
@@ -801,8 +806,9 @@ CaptureErrors Capture::startRecording(const char *path,
   // file is closed before the next one is opened. When the next one does not
   // open there is no recording.
   closeRecording();
-  std::lock_guard<FastMutex> lock(recordMutex);
-  this->recordingFormat = recordingFormat;
+  // The audio thread uses the writers only while isRecording is set: the
+  // file is opened, and the buffer of the audio kept from before a sound
+  // built, before the lock it waits for is taken.
   CaptureErrors result = captureNoError;
   if (recordingFormat == recordingFormatOpusOgg) {
     result = opusWriter.init(path, deviceConfig);
@@ -812,6 +818,8 @@ CaptureErrors Capture::startRecording(const char *path,
   if (result != captureNoError)
     return result;
   setSecondsOfAudioToWriteBefore(secondsOfAudioToWriteBefore);
+  std::lock_guard<FastMutex> lock(recordMutex);
+  this->recordingFormat = recordingFormat;
   isRecording = true;
   isRecordingPaused = false;
   return captureNoError;

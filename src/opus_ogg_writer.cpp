@@ -54,6 +54,8 @@ CaptureErrors OpusOggWriter::init(const char *path,
   };
   mPreSkip = mPipeline.lookahead();
   mPendingPacket.clear();
+  // Room for any packet: the audio thread copies each one here.
+  mPendingPacket.reserve(OpusEncoderPipeline::kMaxPacketBytes);
 
   ogg_stream_init(&mOggStream, static_cast<int>(time(nullptr)));
   writeHeaderPages();

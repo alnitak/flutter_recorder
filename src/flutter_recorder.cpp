@@ -545,10 +545,7 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
     {
         mFilters = std::make_unique<Filters>(sampleRate);
     }
-    else
-    {
-        mFilters->setSampleRate(sampleRate);
-    }
+    mFilters->setFormat(sampleRate, channels);
     CaptureErrors res = capture.init(mFilters.get(), deviceID, (PCMFormat)pcmFormat, sampleRate, channels, androidInputPreset, iosInputPreset);
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     if (res == captureNoError && !exitHandlerRegistered)

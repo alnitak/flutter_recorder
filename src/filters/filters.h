@@ -34,7 +34,10 @@ public:
     Filters(unsigned int samplerate);
     ~Filters();
 
-    void setSampleRate(unsigned int samplerate);
+    /// Makes the filters again for the format of the device, when it changed.
+    /// A filter is made for one sample rate and one channel count, so that
+    /// the audio thread only runs it.
+    void setFormat(unsigned int samplerate, unsigned int channels);
 
     /// Return -1 if the filter is not active or its index
     int isFilterActive(RecorderFilterType filter);
@@ -54,6 +57,7 @@ public:
     void feedPlaybackData(const void *pData, ma_uint32 frameCount, unsigned int channels, ma_format format);
 
     unsigned int mSamplerate;
+    unsigned int mChannels = 1;
 
     /// The audio thread runs these at every callback, with [mutex] held.
     /// The calls above come from one thread: it reads the list as it is, and

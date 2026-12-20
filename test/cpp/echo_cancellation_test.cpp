@@ -121,7 +121,7 @@ void testFiltersKeepTheLastFiniteValue()
     require(filters.getFilterParams(type, param) == 300.0f,
             "an active filter should ignore NaN");
 
-    filters.setSampleRate(44100);
+    filters.setFormat(44100, 1);
     require(filters.getFilterParams(type, param) == 300.0f,
             "a filter made again for another sample rate should get the "
             "last finite value");

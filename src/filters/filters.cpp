@@ -11,11 +11,12 @@ Filters::Filters(unsigned int samplerate) : mSamplerate(samplerate) {}
 
 Filters::~Filters() {}
 
-void Filters::setSampleRate(unsigned int samplerate)
+void Filters::setFormat(unsigned int samplerate, unsigned int channels)
 {
-    if (mSamplerate == samplerate)
+    if (mSamplerate == samplerate && mChannels == channels)
         return;
     mSamplerate = samplerate;
+    mChannels = channels;
     for (auto &fo : filters)
     {
         // The new filter is made ready first, then it takes the place of the
@@ -27,7 +28,7 @@ void Filters::setSampleRate(unsigned int samplerate)
             replacement = std::make_unique<AutoGain>(mSamplerate);
             break;
         case echoCancellation:
-            replacement = std::make_unique<EchoCancellation>(mSamplerate);
+            replacement = std::make_unique<EchoCancellation>(mSamplerate, mChannels);
             break;
         default:
             continue;
@@ -73,10 +74,8 @@ std::vector<std::string> Filters::getFilterParamNames(RecorderFilterType filterT
     break;
     case RecorderFilterType::echoCancellation:
     {
-        EchoCancellation f;
-        int nParams = f.getParamCount();
-        for (int i = 0; i < nParams; i++)
-            ret.push_back(f.getParamName(i));
+        for (int i = 0; i < EchoCancellation::ParamCount; i++)
+            ret.push_back(EchoCancellation::paramName(i));
     }
     break;
     default:
@@ -100,7 +99,7 @@ CaptureErrors Filters::addFilter(RecorderFilterType filterType)
         newFilter = std::make_unique<AutoGain>(mSamplerate);
         break;
     case echoCancellation:
-        newFilter = std::make_unique<EchoCancellation>(mSamplerate);
+        newFilter = std::make_unique<EchoCancellation>(mSamplerate, mChannels);
         break;
     default:
         return CaptureErrors::filterNotFound;
@@ -182,7 +181,7 @@ float Filters::getFilterParams(RecorderFilterType filterType, int attributeId)
     case autogain:
         return AutoGain(0).getParamDef(attributeId);
     case echoCancellation:
-        return EchoCancellation(0).getParamDef(attributeId);
+        return EchoCancellation::paramDefault(attributeId);
     default:
         return 9999.f;
     }

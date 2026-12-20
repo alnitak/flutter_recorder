@@ -1,120 +1,120 @@
 #include "echo_cancellation.h"
 
-#include <iostream>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <algorithm>
-#include <stdexcept>
 
-EchoCancellation::EchoCancellation()
-    : mSampleRate(44100),
-      mChannels(1),
-      mFrameSize(441),
-      mFilterLength(6615),
-      mEchoState(nullptr),
-      mParams{
-          {FilterLengthMs, {150.0f, 10.0f, 500.0f}}, // Tail length in ms (default, min, max)
-          {DenoiseEnabled, {1.0f, 0.0f, 1.0f}},       // Residual / background denoiser (1 = on, 0 = off)
-          {DenoiseLevelDb, {-30.0f, -60.0f, 0.0f}}    // Denoise attenuation in dB
-      },
-      mValues(ParamCount, 0.0f)
+namespace
 {
-    for (const auto &[param, range] : mParams)
+    /// The echo tail in frames: [lengthMs] at [sampleRate], at least two
+    /// Speex frames.
+    int tailFrames(unsigned int sampleRate, int frameSize, float lengthMs)
     {
-        mValues[param] = range.defaultVal;
+        int length = static_cast<int>((sampleRate * static_cast<unsigned int>(lengthMs)) / 1000);
+        if (length < frameSize)
+            length = frameSize * 2;
+        return length;
     }
-}
 
-EchoCancellation::EchoCancellation(unsigned int sampleRate)
-    : mSampleRate(sampleRate > 0 ? sampleRate : 44100),
-      mChannels(1),
-      mFrameSize((mSampleRate * 10) / 1000), // 10 ms frame size
-      mFilterLength((mSampleRate * 150) / 1000),
-      mEchoState(nullptr),
-      mParams{
-          {FilterLengthMs, {150.0f, 10.0f, 500.0f}},
-          {DenoiseEnabled, {1.0f, 0.0f, 1.0f}},
-          {DenoiseLevelDb, {-30.0f, -60.0f, 0.0f}}
-      },
-      mValues(ParamCount, 0.0f)
-{
-    if (mFrameSize < 64)
-        mFrameSize = 64;
-
-    for (const auto &[param, range] : mParams)
+    /// 10 ms at [sampleRate], at least 64 frames.
+    int speexFrameSize(unsigned int sampleRate)
     {
-        mValues[param] = range.defaultVal;
+        return std::max(64, static_cast<int>((sampleRate * 10) / 1000));
     }
-}
+} // namespace
 
-EchoCancellation::~EchoCancellation()
+const EchoCancellation::ParamInfo EchoCancellation::kParams[ParamCount] = {
+    {150.0f, 10.0f, 500.0f}, // FilterLengthMs: the echo tail (default, min, max)
+    {1.0f, 0.0f, 1.0f},      // DenoiseEnabled: residual / background denoiser (1 = on, 0 = off)
+    {-30.0f, -60.0f, 0.0f},  // DenoiseLevelDb: denoise attenuation in dB
+};
+
+EchoCancellation::State::State(unsigned int sampleRate, unsigned int channelCount,
+                               const std::array<float, ParamCount> &values)
+    : channels(channelCount > 0 ? channelCount : 1),
+      frameSize(speexFrameSize(sampleRate)),
+      filterLength(tailFrames(sampleRate, frameSize, values[FilterLengthMs])),
+      chunkSamples(static_cast<size_t>(frameSize) * channels),
+      blockSamples(static_cast<size_t>(kMaxBlockFrames) * channels),
+      refLimit(static_cast<size_t>(sampleRate) * channels * 2),
+      // What each one holds at most: less than a Speex frame and one block;
+      // the 2 s fed, one block and the padding to a frame; less than a Speex
+      // frame, and the frames of one block.
+      mic(static_cast<unsigned int>(chunkSamples + blockSamples)),
+      ref(static_cast<unsigned int>(refLimit + blockSamples + chunkSamples)),
+      out(static_cast<unsigned int>(2 * chunkSamples + blockSamples)),
+      micBlock(blockSamples),
+      refBlock(blockSamples),
+      outBlock(blockSamples),
+      micChunk(chunkSamples),
+      refChunk(chunkSamples),
+      chunkOut(chunkSamples),
+      channelFrame(static_cast<size_t>(frameSize)),
+      zeros(chunkSamples, 0)
 {
-    std::lock_guard<FastMutex> lock(mMutex);
-    destroySpeex();
-}
-
-void EchoCancellation::initSpeex(unsigned int channels)
-{
-    destroySpeex();
-
-    mChannels = channels > 0 ? channels : 1;
-    mFrameSize = (mSampleRate * 10) / 1000;
-    if (mFrameSize < 64)
-        mFrameSize = 64;
-
-    mFilterLength = (mSampleRate * static_cast<int>(mValues[FilterLengthMs])) / 1000;
-    if (mFilterLength < mFrameSize)
-        mFilterLength = mFrameSize * 2;
-
-    if (mChannels == 1)
+    if (channels == 1)
     {
-        mEchoState = speex_echo_state_init(mFrameSize, mFilterLength);
+        echo = speex_echo_state_init(frameSize, filterLength);
     }
     else
     {
-        mEchoState = speex_echo_state_init_mc(mFrameSize, mFilterLength, mChannels, mChannels);
+        echo = speex_echo_state_init_mc(frameSize, filterLength, channels, channels);
     }
 
-    int denoise = mValues[DenoiseEnabled] > 0.5f ? 1 : 0;
-    int noiseSuppress = static_cast<int>(mValues[DenoiseLevelDb]);
-    int echoSuppress = static_cast<int>(mValues[DenoiseLevelDb]);
+    int denoise = values[DenoiseEnabled] > 0.5f ? 1 : 0;
+    int noiseSuppress = static_cast<int>(values[DenoiseLevelDb]);
+    int echoSuppress = static_cast<int>(values[DenoiseLevelDb]);
     int echoSuppressActive = echoSuppress / 2;
 
-    mPreprocessStates.resize(mChannels, nullptr);
-    for (unsigned int c = 0; c < mChannels; ++c)
+    preprocess.resize(channels, nullptr);
+    for (unsigned int c = 0; c < channels; ++c)
     {
-        mPreprocessStates[c] = speex_preprocess_state_init(mFrameSize, mSampleRate);
-        if (mEchoState != nullptr)
+        preprocess[c] = speex_preprocess_state_init(frameSize, sampleRate);
+        if (echo != nullptr)
         {
-            speex_preprocess_ctl(mPreprocessStates[c], SPEEX_PREPROCESS_SET_ECHO_STATE, mEchoState);
-            speex_preprocess_ctl(mPreprocessStates[c], SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echoSuppress);
-            speex_preprocess_ctl(mPreprocessStates[c], SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echoSuppressActive);
+            speex_preprocess_ctl(preprocess[c], SPEEX_PREPROCESS_SET_ECHO_STATE, echo);
+            speex_preprocess_ctl(preprocess[c], SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echoSuppress);
+            speex_preprocess_ctl(preprocess[c], SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echoSuppressActive);
         }
-        speex_preprocess_ctl(mPreprocessStates[c], SPEEX_PREPROCESS_SET_DENOISE, &denoise);
-        speex_preprocess_ctl(mPreprocessStates[c], SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noiseSuppress);
+        speex_preprocess_ctl(preprocess[c], SPEEX_PREPROCESS_SET_DENOISE, &denoise);
+        speex_preprocess_ctl(preprocess[c], SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noiseSuppress);
     }
 }
 
-void EchoCancellation::destroySpeex()
+EchoCancellation::State::~State()
 {
-    for (auto *state : mPreprocessStates)
+    for (auto *state : preprocess)
     {
         if (state != nullptr)
-        {
             speex_preprocess_state_destroy(state);
-        }
     }
-    mPreprocessStates.clear();
+    if (echo != nullptr)
+        speex_echo_state_destroy(echo);
+}
 
-    if (mEchoState != nullptr)
+EchoCancellation::EchoCancellation(unsigned int sampleRate, unsigned int channels)
+    : mSampleRate(sampleRate > 0 ? sampleRate : 44100)
+{
+    for (int param = 0; param < ParamCount; param++)
     {
-        speex_echo_state_destroy(mEchoState);
-        mEchoState = nullptr;
+        mValues[param] = kParams[param].defaultVal;
     }
+    mState = std::make_unique<State>(mSampleRate, channels, mValues);
+    mChannels.store(mState->channels);
+}
 
-    mMicFifo.clear();
-    mRefFifo.clear();
-    mOutFifo.clear();
+EchoCancellation::~EchoCancellation() {}
+
+float EchoCancellation::paramDefault(int param)
+{
+    if (param < 0 || param >= ParamCount)
+        return 0.0f;
+    return kParams[param].defaultVal;
+}
+
+int EchoCancellation::filterLengthFor(float lengthMs) const
+{
+    return tailFrames(mSampleRate, speexFrameSize(mSampleRate), lengthMs);
 }
 
 int EchoCancellation::getParamCount() const
@@ -126,24 +126,27 @@ float EchoCancellation::getParamMax(int param) const
 {
     if (param < 0 || param >= ParamCount)
         return 0.0f;
-    return mParams.at(static_cast<Params>(param)).maxVal;
+    return kParams[param].maxVal;
 }
 
 float EchoCancellation::getParamMin(int param) const
 {
     if (param < 0 || param >= ParamCount)
         return 0.0f;
-    return mParams.at(static_cast<Params>(param)).minVal;
+    return kParams[param].minVal;
 }
 
 float EchoCancellation::getParamDef(int param) const
 {
-    if (param < 0 || param >= ParamCount)
-        return 0.0f;
-    return mParams.at(static_cast<Params>(param)).defaultVal;
+    return paramDefault(param);
 }
 
 std::string EchoCancellation::getParamName(int param) const
+{
+    return paramName(param);
+}
+
+std::string EchoCancellation::paramName(int param)
 {
     if (param < 0 || param >= ParamCount)
         return "Unknown";
@@ -164,31 +167,46 @@ void EchoCancellation::setParamValue(int param, float value)
 {
     if (param < 0 || param >= ParamCount || !std::isfinite(value))
         return;
-    const auto &range = mParams.at(static_cast<Params>(param));
+    const ParamInfo &range = kParams[param];
     value = std::clamp(value, range.minVal, range.maxVal);
-
-    std::lock_guard<FastMutex> lock(mMutex);
-    mValues[param] = value;
 
     if (param == FilterLengthMs)
     {
-        int newFilterLength = (mSampleRate * static_cast<int>(value)) / 1000;
-        if (newFilterLength < mFrameSize)
-            newFilterLength = mFrameSize * 2;
-        if (mEchoState != nullptr && newFilterLength != mFilterLength)
+        // Another tail needs another Speex state: built here, without the
+        // lock, which the audio thread waits for, and swapped in with it. As
+        // before, what was queued in the old one is dropped.
+        std::array<float, ParamCount> values;
+        unsigned int channels;
+        int currentLength;
         {
-            initSpeex(mChannels);
+            std::lock_guard<FastMutex> lock(mMutex);
+            values = mValues;
+            channels = mState->channels;
+            currentLength = mState->filterLength;
         }
+        values[param] = value;
+        std::unique_ptr<State> next;
+        if (filterLengthFor(value) != currentLength)
+            next = std::make_unique<State>(mSampleRate, channels, values);
+        {
+            std::lock_guard<FastMutex> lock(mMutex);
+            mValues[param] = value;
+            if (next && mState->channels == channels)
+                mState.swap(next);
+        }
+        // The old state is destroyed here, without the lock.
+        return;
     }
-    else if (param == DenoiseEnabled)
+
+    std::lock_guard<FastMutex> lock(mMutex);
+    mValues[param] = value;
+    if (param == DenoiseEnabled)
     {
         int denoise = value > 0.5f ? 1 : 0;
-        for (auto *state : mPreprocessStates)
+        for (auto *state : mState->preprocess)
         {
             if (state != nullptr)
-            {
                 speex_preprocess_ctl(state, SPEEX_PREPROCESS_SET_DENOISE, &denoise);
-            }
         }
     }
     else if (param == DenoiseLevelDb)
@@ -196,12 +214,12 @@ void EchoCancellation::setParamValue(int param, float value)
         int noiseSuppress = static_cast<int>(value);
         int echoSuppress = static_cast<int>(value);
         int echoSuppressActive = echoSuppress / 2;
-        for (auto *state : mPreprocessStates)
+        for (auto *state : mState->preprocess)
         {
             if (state != nullptr)
             {
                 speex_preprocess_ctl(state, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noiseSuppress);
-                if (mEchoState != nullptr)
+                if (mState->echo != nullptr)
                 {
                     speex_preprocess_ctl(state, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echoSuppress);
                     speex_preprocess_ctl(state, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echoSuppressActive);
@@ -224,49 +242,49 @@ void EchoCancellation::feedPlaybackData(const void *pData, ma_uint32 frameCount,
     if (pData == nullptr || frameCount == 0 || channels == 0)
         return;
 
-    std::lock_guard<FastMutex> lock(mMutex);
-
-    if (mEchoState == nullptr)
-    {
-        initSpeex(mChannels == 0 ? channels : mChannels);
-    }
-
-    const size_t totalInputSamples = frameCount * channels;
+    // Converted and mixed to the channels of the filter before the lock is
+    // taken: the audio thread waits for it.
+    const unsigned int target = mChannels.load();
+    const size_t totalInputSamples = static_cast<size_t>(frameCount) * channels;
     std::vector<spx_int16_t> inputS16(totalInputSamples);
     ma_pcm_convert(inputS16.data(), ma_format_s16, pData, format, totalInputSamples, ma_dither_mode_none);
 
-    if (channels == mChannels)
-    {
-        mRefFifo.insert(mRefFifo.end(), inputS16.begin(), inputS16.end());
-    }
-    else if (channels == 2 && mChannels == 1)
+    std::vector<spx_int16_t> mixed;
+    const std::vector<spx_int16_t> *reference = &inputS16;
+    if (channels == 2 && target == 1)
     {
         // Downmix stereo to mono
+        mixed.resize(frameCount);
         for (ma_uint32 i = 0; i < frameCount; i++)
         {
-            int32_t mixed = (static_cast<int32_t>(inputS16[i * 2]) + static_cast<int32_t>(inputS16[i * 2 + 1])) / 2;
-            mRefFifo.push_back(static_cast<spx_int16_t>(mixed));
+            int32_t sum = static_cast<int32_t>(inputS16[i * 2]) + static_cast<int32_t>(inputS16[i * 2 + 1]);
+            mixed[i] = static_cast<spx_int16_t>(sum / 2);
         }
+        reference = &mixed;
     }
-    else if (channels == 1 && mChannels == 2)
+    else if (channels == 1 && target == 2)
     {
         // Upmix mono to stereo
+        mixed.resize(static_cast<size_t>(frameCount) * 2);
         for (ma_uint32 i = 0; i < frameCount; i++)
         {
-            mRefFifo.push_back(inputS16[i]);
-            mRefFifo.push_back(inputS16[i]);
+            mixed[i * 2] = inputS16[i];
+            mixed[i * 2 + 1] = inputS16[i];
         }
-    }
-    else
-    {
-        mRefFifo.insert(mRefFifo.end(), inputS16.begin(), inputS16.end());
+        reference = &mixed;
     }
 
-    const size_t maxRefSamples = static_cast<size_t>(mSampleRate * mChannels * 2);
-    if (mRefFifo.size() > maxRefSamples)
-    {
-        mRefFifo.erase(mRefFifo.begin(), mRefFifo.begin() + (mRefFifo.size() - maxRefSamples));
-    }
+    std::lock_guard<FastMutex> lock(mMutex);
+    // Made again for other channels meanwhile: this block was mixed for the
+    // old ones.
+    if (mState->channels != target)
+        return;
+    // The ring keeps the newest values, and then the last 2 s are kept, as
+    // the FIFO did.
+    mState->ref.push(reference->data(), static_cast<unsigned int>(reference->size()));
+    const size_t size = static_cast<size_t>(mState->ref.size());
+    if (size > mState->refLimit)
+        mState->ref.drop(static_cast<unsigned int>(size - mState->refLimit));
 }
 
 void EchoCancellation::process(void *pInput, ma_uint32 frameCount, unsigned int channels, ma_format format)
@@ -279,90 +297,102 @@ void EchoCancellation::processDuplex(void *pInput, void *pOutput, ma_uint32 fram
     if (pInput == nullptr || frameCount == 0 || channels == 0)
         return;
 
+    // Destroyed after the lock is released.
+    std::unique_ptr<State> replaced;
     std::lock_guard<FastMutex> lock(mMutex);
 
-    if (mEchoState == nullptr || mChannels != channels)
+    if (mState->channels != channels)
     {
-        initSpeex(channels);
+        // Not the channels the filter was made for: made again here, at the
+        // cost of allocating on the audio thread.
+        replaced = std::move(mState);
+        mState = std::make_unique<State>(mSampleRate, channels, mValues);
+        mChannels.store(mState->channels);
     }
 
-    const size_t totalSamples = frameCount * channels;
+    // A block larger than the buffers, which miniaudio does not deliver, is
+    // processed in pieces.
+    const size_t frameBytes = ma_get_bytes_per_frame(format, channels);
+    auto *input = static_cast<unsigned char *>(pInput);
+    auto *output = static_cast<unsigned char *>(pOutput);
+    while (frameCount > 0)
+    {
+        const ma_uint32 frames = std::min(frameCount, kMaxBlockFrames);
+        processBlock(*mState, input, output, frames, format);
+        input += frames * frameBytes;
+        if (output != nullptr)
+            output += frames * frameBytes;
+        frameCount -= frames;
+    }
+}
+
+void EchoCancellation::processBlock(State &state, void *pInput, void *pOutput, ma_uint32 frameCount, ma_format format)
+{
+    const size_t totalSamples = static_cast<size_t>(frameCount) * state.channels;
+    const size_t chunkSize = state.chunkSamples;
 
     // Convert near-end (mic) input to 16-bit PCM
-    std::vector<spx_int16_t> micConverted(totalSamples);
-    ma_pcm_convert(micConverted.data(), ma_format_s16, pInput, format, totalSamples, ma_dither_mode_none);
+    ma_pcm_convert(state.micBlock.data(), ma_format_s16, pInput, format, totalSamples, ma_dither_mode_none);
+    state.mic.push(state.micBlock.data(), static_cast<unsigned int>(totalSamples));
 
-    mMicFifo.insert(mMicFifo.end(), micConverted.begin(), micConverted.end());
-
-    // If pOutput is provided (native duplex loopback), append to mRefFifo
+    // If pOutput is provided (native duplex loopback), append to the reference
     if (pOutput != nullptr)
     {
-        std::vector<spx_int16_t> refConverted(totalSamples);
-        ma_pcm_convert(refConverted.data(), ma_format_s16, pOutput, format, totalSamples, ma_dither_mode_none);
-        mRefFifo.insert(mRefFifo.end(), refConverted.begin(), refConverted.end());
+        ma_pcm_convert(state.refBlock.data(), ma_format_s16, pOutput, format, totalSamples, ma_dither_mode_none);
+        state.ref.push(state.refBlock.data(), static_cast<unsigned int>(totalSamples));
     }
 
-    // If mRefFifo is smaller than mMicFifo (e.g. silence or no external feed), pad with silence
-    if (mRefFifo.size() < mMicFifo.size())
+    // If the reference is shorter than the mic (e.g. silence or no external
+    // feed), pad it with silence
+    while (state.ref.size() < state.mic.size())
     {
-        mRefFifo.resize(mMicFifo.size(), 0);
+        const size_t missing = static_cast<size_t>(state.mic.size() - state.ref.size());
+        state.ref.push(state.zeros.data(), static_cast<unsigned int>(std::min(missing, chunkSize)));
     }
 
-    const size_t chunkSize = static_cast<size_t>(mFrameSize * mChannels);
-    std::vector<spx_int16_t> chunkOut(chunkSize);
-
-    while (mMicFifo.size() >= chunkSize && mRefFifo.size() >= chunkSize)
+    while (static_cast<size_t>(state.mic.size()) >= chunkSize && static_cast<size_t>(state.ref.size()) >= chunkSize)
     {
-        speex_echo_cancellation(mEchoState, mMicFifo.data(), mRefFifo.data(), chunkOut.data());
+        state.mic.pop(state.micChunk.data(), static_cast<unsigned int>(chunkSize));
+        state.ref.pop(state.refChunk.data(), static_cast<unsigned int>(chunkSize));
+        speex_echo_cancellation(state.echo, state.micChunk.data(), state.refChunk.data(), state.chunkOut.data());
 
-        if (mChannels == 1)
+        if (state.channels == 1)
         {
-            if (!mPreprocessStates.empty() && mPreprocessStates[0] != nullptr)
+            if (!state.preprocess.empty() && state.preprocess[0] != nullptr)
             {
-                speex_preprocess_run(mPreprocessStates[0], chunkOut.data());
+                speex_preprocess_run(state.preprocess[0], state.chunkOut.data());
             }
         }
         else
         {
-            for (unsigned int c = 0; c < mChannels; ++c)
+            for (unsigned int c = 0; c < state.channels; ++c)
             {
-                if (c < mPreprocessStates.size() && mPreprocessStates[c] != nullptr)
+                if (c < state.preprocess.size() && state.preprocess[c] != nullptr)
                 {
-                    std::vector<spx_int16_t> chanBuf(mFrameSize);
-                    for (int i = 0; i < mFrameSize; ++i)
+                    for (int i = 0; i < state.frameSize; ++i)
                     {
-                        chanBuf[i] = chunkOut[i * mChannels + c];
+                        state.channelFrame[i] = state.chunkOut[i * state.channels + c];
                     }
-                    speex_preprocess_run(mPreprocessStates[c], chanBuf.data());
-                    for (int i = 0; i < mFrameSize; ++i)
+                    speex_preprocess_run(state.preprocess[c], state.channelFrame.data());
+                    for (int i = 0; i < state.frameSize; ++i)
                     {
-                        chunkOut[i * mChannels + c] = chanBuf[i];
+                        state.chunkOut[i * state.channels + c] = state.channelFrame[i];
                     }
                 }
             }
         }
 
-        mOutFifo.insert(mOutFifo.end(), chunkOut.begin(), chunkOut.end());
-        mMicFifo.erase(mMicFifo.begin(), mMicFifo.begin() + chunkSize);
-        mRefFifo.erase(mRefFifo.begin(), mRefFifo.begin() + chunkSize);
+        state.out.push(state.chunkOut.data(), static_cast<unsigned int>(chunkSize));
     }
 
-    // Prepare output buffer back in target format
-    std::vector<spx_int16_t> outSamples(totalSamples, 0);
-    size_t available = std::min(totalSamples, mOutFifo.size());
-    if (available > 0)
-    {
-        std::copy(mOutFifo.begin(), mOutFifo.begin() + available, outSamples.begin());
-        mOutFifo.erase(mOutFifo.begin(), mOutFifo.begin() + available);
-    }
+    // The processed audio first; while there is not enough of it, the mic
+    // input as it came.
+    const size_t available = state.out.pop(state.outBlock.data(), static_cast<unsigned int>(totalSamples));
     if (available < totalSamples)
     {
-        std::copy(micConverted.begin() + available, micConverted.end(), outSamples.begin() + available);
+        std::copy(state.micBlock.begin() + available, state.micBlock.begin() + totalSamples,
+                  state.outBlock.begin() + available);
     }
 
-    ma_pcm_convert(pInput, format, outSamples.data(), ma_format_s16, totalSamples, ma_dither_mode_none);
-}
-
-void EchoCancellation::validateParam(int param) const
-{
+    ma_pcm_convert(pInput, format, state.outBlock.data(), ma_format_s16, totalSamples, ma_dither_mode_none);
 }

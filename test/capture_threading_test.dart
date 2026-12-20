@@ -95,8 +95,7 @@ void main() {
       const uses = {
         'void Capture::setSecondsOfAudioToWriteBefore(': ['circularBuffer'],
         'CaptureErrors Capture::startRecording(': [
-          'opusWriter.init(',
-          'wav.init(',
+          'this->recordingFormat = recordingFormat',
           'isRecording = true',
         ],
         'void Capture::setPauseRecording(': ['isRecordingPaused'],
@@ -158,8 +157,13 @@ void main() {
       final start = _function(source, 'CaptureErrors Capture::startRecording(');
       final closed = start.indexOf('closeRecording();');
       expect(closed, greaterThanOrEqualTo(0));
-      expect(start.indexOf('opusWriter.init('), greaterThan(closed));
-      expect(start.indexOf('wav.init('), greaterThan(closed));
+      // Opened before the lock is taken: until isRecording is set again the
+      // audio thread leaves the writers alone.
+      final locked = start.indexOf(recordLock);
+      for (final open in ['opusWriter.init(', 'wav.init(']) {
+        expect(start.indexOf(open), greaterThan(closed), reason: open);
+        expect(start.indexOf(open), lessThan(locked), reason: open);
+      }
 
       // The writer does the same for the ones that use it alone.
       final wav = File('src/wav.h').readAsStringSync();
@@ -210,7 +214,7 @@ void main() {
       final filters = File('src/filters/filters.cpp').readAsStringSync();
       const lock = 'std::lock_guard<FastMutex> lock(mutex);';
       const changes = {
-        'void Filters::setSampleRate(': 'std::swap(fo->filter, replacement);',
+        'void Filters::setFormat(': 'std::swap(fo->filter, replacement);',
         'CaptureErrors Filters::addFilter(': 'filters.push_back(',
         'CaptureErrors Filters::removeFilter(': 'filters.erase(',
       };
@@ -300,4 +304,51 @@ void main() {
       }
     });
   }
+
+  // test/cpp/audio_thread_alloc_test.cpp counts what the thread inside the
+  // real audio callback allocates, from the first callback of each feature.
+  // Built with the flags of the build hook, without sanitizers: they replace
+  // the allocator.
+  group('audio_thread_alloc_test.cpp', () {
+    NativeHarness? harness;
+    late Directory files;
+
+    setUpAll(() async {
+      if (unsupported != null) return;
+      files = Directory.systemTemp.createTempSync('fr_alloc_');
+      harness = await NativeHarness.build(
+        'test/cpp/audio_thread_alloc_test.cpp',
+        build: HarnessBuild.release,
+      );
+    });
+
+    tearDownAll(() async {
+      await harness?.dispose();
+      if (unsupported == null) files.deleteSync(recursive: true);
+    });
+
+    for (final scenario in [
+      'nothing',
+      'autogain',
+      'echo',
+      'echo_reference',
+      'wav',
+      'opus',
+      'preroll_wav',
+      'preroll_opus',
+      'silence',
+      'visualization',
+      'stream_pcm',
+      'stream_opus',
+    ]) {
+      test('$scenario: the audio thread allocates nothing', () async {
+        if (unsupported != null) {
+          markTestSkipped(unsupported);
+          return;
+        }
+        final result = await harness!.run([scenario, files.path]);
+        expect(result.exitCode, 0, reason: '$result');
+      });
+    }
+  });
 }
