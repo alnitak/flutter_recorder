@@ -28,6 +28,12 @@
 //            comes back sooner is reported in no way, and a silence that
 //            was reported always ends;
 //   level    with 2 channels the level is that of the whole callback.
+//   seconds  setSecondsOfAudioToWriteBefore() ignores a NaN and an infinity,
+//            and keeps the rest between 0 and its maximum;
+//   preroll  seconds kept from before a sound are written over the next
+//            callbacks, never all in one, and the file is the same: also
+//            when a silence, a stop, a pause, a new number of seconds or the
+//            end of silence detection comes while they are being written.
 //
 // No audio hardware: miniaudio is built with its null backend alone, which
 // gives Capture::init() a device that is never started.
@@ -57,6 +63,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
+#include <sys/stat.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -772,6 +780,229 @@ static void testLevel()
     CHECK(gEvents.empty(), "%zu silence events for a callback that is half loud", gEvents.size());
 }
 
+// setSecondsOfAudioToWriteBefore() is reached from Dart with any double:
+// a value that does not fit the frames of the buffer was cast out of range,
+// and asked for gigabytes. Run with ASAN_OPTIONS=max_allocation_size_mb, so
+// that an allocation of that kind fails the test.
+static void testSeconds()
+{
+    if (!openCapture(2))
+        return;
+    const float max = Capture::kMaxSecondsOfAudioToWriteBefore;
+    gCapture.setSecondsOfAudioToWriteBefore(1.5f);
+    CHECK(gCapture.secondsOfAudioToWriteBefore == 1.5f, "1.5 s: %f", gCapture.secondsOfAudioToWriteBefore);
+    const float ignored[] = {std::numeric_limits<float>::quiet_NaN(),
+                             std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity()};
+    for (const float value : ignored)
+    {
+        gCapture.setSecondsOfAudioToWriteBefore(value);
+        CHECK(gCapture.secondsOfAudioToWriteBefore == 1.5f, "%f changed the seconds to %f", value,
+              gCapture.secondsOfAudioToWriteBefore);
+    }
+    gCapture.setSecondsOfAudioToWriteBefore(-3.0f);
+    CHECK(gCapture.secondsOfAudioToWriteBefore == 0.0f, "-3 s: %f", gCapture.secondsOfAudioToWriteBefore);
+    const float huge[] = {100000.0f, 1e30f, std::numeric_limits<float>::max()};
+    for (const float value : huge)
+    {
+        gCapture.setSecondsOfAudioToWriteBefore(value);
+        CHECK(gCapture.secondsOfAudioToWriteBefore == max, "%g s: %f", value,
+              gCapture.secondsOfAudioToWriteBefore);
+    }
+    // The buffer of the maximum works: a recording keeps and writes with it.
+    gCapture.setSecondsOfAudioToWriteBefore(0.0f);
+    gCapture.dispose();
+}
+
+// What the test does to the recording before a callback of recordPhases().
+enum class Action
+{
+    stop,         // stopRecording(), and no more callbacks
+    pause,        // setPauseRecording(true)
+    resume,       // setPauseRecording(false)
+    sameSeconds,  // setSecondsOfAudioToWriteBefore() with the same value
+    detectionOff, // setSilenceDetection(false)
+};
+
+struct Phases
+{
+    int format = 0; // 0 WAV, 1 Ogg Opus
+    int channels = 2;
+    float secondsBefore = 5.0f;
+    std::vector<std::pair<bool, long>> runs; // loud or not, callbacks
+    std::vector<std::pair<long, Action>> actions;
+};
+
+// Records the runs of [p] with silence detection, the actions applied before
+// their callbacks. Gives the path of the file, the samples it must hold, and
+// the most the file grew by in one callback.
+static bool recordPhases(const Phases &p, std::string &path, std::vector<float> &expected, long &maxGrowth)
+{
+    if (!openCapture(p.channels))
+        return false;
+    path = gDirectory + (p.format == 1 ? "/recording_test_phases.opus" : "/recording_test_phases.wav");
+    std::remove(path.c_str());
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.0f);
+    gCapture.setSilenceDetection(true);
+    gCapture.setSecondsOfAudioToWriteBefore(p.secondsBefore);
+    if (gCapture.startRecording(path.c_str(), (RecordingFormat)p.format) != captureNoError)
+    {
+        CHECK(false, "the recording did not start");
+        return false;
+    }
+
+    std::vector<bool> loud;
+    for (const auto &run : p.runs)
+        loud.insert(loud.end(), run.second, run.first);
+    const long total = (long)loud.size();
+    std::vector<std::vector<float>> given;
+    std::vector<bool> paused(total, false), detecting(total, true);
+    bool isPaused = false, isDetecting = true;
+    long k = 0, end = total;
+    maxGrowth = 0;
+    auto fileSize = [&path]() {
+        struct stat info;
+        return stat(path.c_str(), &info) == 0 ? (long)info.st_size : 0L;
+    };
+    for (gCallback = 0; gCallback < total; gCallback++)
+    {
+        bool stop = false;
+        for (const auto &action : p.actions)
+        {
+            if (action.first != gCallback)
+                continue;
+            switch (action.second)
+            {
+            case Action::stop: stop = true; break;
+            case Action::pause: gCapture.setPauseRecording(true); isPaused = true; break;
+            case Action::resume: gCapture.setPauseRecording(false); isPaused = false; break;
+            case Action::sameSeconds: gCapture.setSecondsOfAudioToWriteBefore(p.secondsBefore); break;
+            case Action::detectionOff: gCapture.setSilenceDetection(false); isDetecting = false; break;
+            }
+        }
+        if (stop)
+        {
+            end = gCallback;
+            break;
+        }
+        paused[gCallback] = isPaused;
+        detecting[gCallback] = isDetecting;
+        std::vector<float> buffer((size_t)kFrames * p.channels);
+        for (auto &v : buffer)
+            v = sample(k++, loud[gCallback]);
+        given.push_back(buffer);
+        // What the callback writes. A pause, a stop or new seconds write
+        // what is owed on the thread that calls them.
+        const long before = fileSize();
+        data_callback(&gDevice, nullptr, buffer.data(), kFrames);
+        maxGrowth = std::max(maxGrowth, fileSize() - before);
+    }
+    gCapture.stopRecording();
+    gCapture.dispose();
+
+    // A callback is in a silence from the one that reported it to the one
+    // that reported the sound. A silence that ends gives its last seconds,
+    // up to the size of the buffer; the sound gives everything, except
+    // while paused.
+    std::vector<bool> silent(end, false);
+    bool now = false;
+    size_t e = 0;
+    for (long c = 0; c < end; c++)
+    {
+        while (e < gEvents.size() && gEvents[e].callback <= c)
+            now = gEvents[e++].silent;
+        silent[c] = now && detecting[c];
+    }
+    const size_t capacity = (size_t)((double)gCapture.secondsOfAudioToWriteBefore * kRate) * p.channels;
+    expected.clear();
+    std::vector<float> quiet;
+    for (long c = 0; c < end; c++)
+    {
+        if (silent[c])
+        {
+            if (!paused[c])
+                quiet.insert(quiet.end(), given[c].begin(), given[c].end());
+            continue;
+        }
+        if (!quiet.empty())
+        {
+            const size_t keep = std::min(quiet.size(), capacity);
+            if (!paused[c])
+                expected.insert(expected.end(), quiet.end() - keep, quiet.end());
+            quiet.clear();
+        }
+        if (!paused[c])
+            expected.insert(expected.end(), given[c].begin(), given[c].end());
+    }
+    return true;
+}
+
+static void checkPhases(const Phases &p, const char *what)
+{
+    std::string path;
+    std::vector<float> expected;
+    long maxGrowth = 0;
+    if (!recordPhases(p, path, expected, maxGrowth))
+        return;
+    if (p.format == 1)
+    {
+        const OpusFile file = readOpus(path, p.channels);
+        const long long frames = (long long)(expected.size() / p.channels);
+        CHECK(file.valid && file.frames == frames, "%s: plays %lld frames, %lld recorded", what, file.frames, frames);
+        return;
+    }
+    const std::vector<float> got = readWav(path);
+    size_t different = 0;
+    const size_t common = std::min(got.size(), expected.size());
+    while (different < common && std::memcmp(&got[different], &expected[different], 4) == 0)
+        different++;
+    CHECK(got.size() == expected.size() && different == common,
+          "%s: %zu frames in the file, %zu expected, first difference at frame %zu",
+          what, got.size() / p.channels, expected.size() / p.channels, different / p.channels);
+    // A callback writes its own frames and up to four callbacks' worth of
+    // the seconds kept; the rest of the bound is room for the buffering of
+    // the file. Written at once, 5 s of 2 channels are 1.9 MB.
+    const long bound = 5L * kFrames * p.channels * 4 + 256 * 1024;
+    CHECK(maxGrowth <= bound, "%s: the file grew by %ld bytes in one callback", what, maxGrowth);
+}
+
+static void testPreRoll()
+{
+    // 6 s of silence, more than the 5 s kept; 5 s are written in about 170
+    // callbacks of 10 ms.
+    const long soundAt = 606;
+    Phases p;
+    p.runs = {{true, 6}, {false, 600}, {true, 250}};
+    checkPhases(p, "5 s kept");
+
+    p.runs = {{true, 6}, {false, 600}, {true, 50}, {false, 100}, {true, 300}};
+    checkPhases(p, "a silence before the 5 s kept are written");
+
+    p.runs = {{true, 6}, {false, 600}, {true, 250}};
+    p.actions = {{soundAt + 50, Action::stop}};
+    checkPhases(p, "stopped before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::pause}, {soundAt + 60, Action::resume}};
+    checkPhases(p, "paused before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::sameSeconds}};
+    checkPhases(p, "the seconds set again before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::detectionOff}};
+    checkPhases(p, "silence detection off before the 5 s kept are written");
+
+    p.actions = {};
+    p.secondsBefore = 1000.0f; // the maximum: the 6 s of silence
+    checkPhases(p, "the most seconds");
+
+    p.secondsBefore = 5.0f;
+    p.format = 1;
+    p.channels = 1;
+    p.runs = {{true, 6}, {false, 600}, {true, 50}, {false, 100}, {true, 300}};
+    checkPhases(p, "Opus, a silence before the 5 s kept are written");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -794,6 +1025,8 @@ int main(int argc, char **argv)
         {"device", testDevice},
         {"silence", testSilence},
         {"level", testLevel},
+        {"seconds", testSeconds},
+        {"preroll", testPreRoll},
     };
     const char *only = argc > 2 ? argv[2] : nullptr;
     bool ran = false;

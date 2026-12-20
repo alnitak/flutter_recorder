@@ -5,6 +5,8 @@
 - fix: initializing the recorder right after a Flutter engine that used it was destroyed (a recreated Activity, add-to-app) could hang, crash, or leave the new recorder closed.
 - fix: a small memory leak at every `startRecording()`, and a possible crash when a device notification (a route change, an interruption) arrived during `deinit()`.
 - fix: `listCaptureDevices()` leaked about 3.5 KB at every call, and could write past its buffers when the system reported many devices (more than 50 on the web).
+- fix: with silence detection and `setSecondsOfAudioToWriteBefore()`, the seconds kept from before a sound are written over the following moments instead of all at once, which could drop audio, most of all with Ogg Opus recordings.
+- fix: `setSecondsOfAudioToWriteBefore()` with a very large or infinite value could crash the app. The value is now at most 60 seconds, and NaN or infinite values are ignored.
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 
 ## 2.1.1 (20 Dec 2026)

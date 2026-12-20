@@ -6,6 +6,7 @@
 #include "event_callbacks.h"
 #include "fast_mutex.h"
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
@@ -37,8 +38,27 @@ bool delayed_silence_started = false;  // Whether the silence is delayed
 static ma_uint64 silence_frames = 0;
 std::atomic<float> energy_db{-100.0f}; // Current energy
 
-/// the buffer used for capturing audio.
+/// The last seconds of a silence, kept while recording, and then the audio
+/// owed to the file (see [pre_roll_owed]).
 std::unique_ptr<CircularBuffer<float>> circularBuffer;
+
+/// The samples at the head of [circularBuffer] owed to the file of the
+/// recording: the audio kept from before a silence ended, and the audio that
+/// came after it while that was being written. The audio thread writes them
+/// a bounded part per callback, so that one callback never writes seconds of
+/// audio; anything else it records goes behind them, so that the file keeps
+/// the order. Under recordMutex.
+static size_t pre_roll_owed = 0;
+
+/// Where owed audio is copied to on its way to the writer, a block at a
+/// time: whole frames, allocated with [circularBuffer].
+static std::vector<float> pre_roll_scratch;
+
+/// Owed audio is written at up to this many times the rate it comes in.
+static constexpr size_t kPreRollDrainRate = 4;
+
+/// The frames of [pre_roll_scratch].
+static constexpr size_t kPreRollScratchFrames = 1024;
 
 /// the buffer used for streaming.
 std::unique_ptr<std::vector<unsigned char>> streamBuffer;
@@ -145,6 +165,36 @@ static void writeRecording(Capture *userData, void *frames,
   }
 }
 
+/// Writes up to [maxSamples] samples (whole frames) of the audio owed to the
+/// file (see [pre_roll_owed]). Called with [recordMutex] held, by the audio
+/// thread and by the calls that pause, stop or change the recording, which
+/// write all of it.
+static void writeOwedAudio(Capture *userData, size_t maxSamples) {
+  const size_t channels = userData->deviceConfig.capture.channels;
+  if (pre_roll_owed == 0 || !circularBuffer || channels == 0 ||
+      pre_roll_scratch.empty()) {
+    pre_roll_owed = 0;
+    return;
+  }
+  size_t left = std::min(pre_roll_owed, maxSamples);
+  while (left > 0) {
+    const unsigned int popped = circularBuffer->pop(
+        pre_roll_scratch.data(),
+        (unsigned int)std::min(left, pre_roll_scratch.size()));
+    if (popped == 0) {
+      pre_roll_owed = 0;
+      return;
+    }
+    writeRecording(userData, pre_roll_scratch.data(), popped / channels);
+    pre_roll_owed -= popped;
+    left -= popped;
+  }
+}
+
+static void writeAllOwedAudio(Capture *userData) {
+  writeOwedAudio(userData, pre_roll_owed);
+}
+
 /// Tells the listener that a silence started or ended, with the current
 /// level. The pointer is loaded once: the callbacks can be retired from
 /// another thread between a test and a call.
@@ -173,10 +223,10 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
       const double elapsed =
           sampleRate > 0 ? (double)silence_frames / sampleRate : 0.0;
       if (elapsed >= userData->silenceDuration) {
-        // Transition: Sound -> Silence
-        /// empty capturedBuffer
-        if (circularBuffer && circularBuffer.get()->size() > BUFFER_SIZE)
-          circularBuffer.get()->pop(circularBuffer.get()->size());
+        // Transition: Sound -> Silence. The buffer starts empty, unless it
+        // still holds audio owed to the file: the silence goes behind it.
+        if (circularBuffer && pre_roll_owed == 0)
+          circularBuffer->clear();
         delayed_silence_started = true;
         reportSilence(true);
       }
@@ -188,18 +238,17 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
     // When the level comes back before silenceDuration no silence was
     // reported: nothing has changed for the listener, and nothing was kept.
     if (wasReported) {
-      // Transition: Silence -> Sound
-      // Write all the circularBuffer data which contains the audio occurred
-      // before the silence ended.
-      if (userData->isRecording && userData->secondsOfAudioToWriteBefore > 0 &&
-          circularBuffer) {
-        auto data = circularBuffer->pop(circularBuffer->size());
-        // The buffer holds samples, the writers take frames. Nothing is
-        // written while the recording is paused.
-        const ma_uint32 channels = userData->deviceConfig.capture.channels;
-        if (!userData->isRecordingPaused && channels > 0 &&
-            data.size() >= channels)
-          writeRecording(userData, data.data(), data.size() / channels);
+      // Transition: Silence -> Sound. What the buffer holds, the last seconds
+      // of the silence, is owed to the file: data_callback() writes it over
+      // the next callbacks. Nothing of it is kept while the recording is
+      // paused.
+      if (userData->isRecording && circularBuffer) {
+        if (userData->isRecordingPaused) {
+          circularBuffer->clear();
+          pre_roll_owed = 0;
+        } else {
+          pre_roll_owed = (size_t)circularBuffer->size();
+        }
       }
       reportSilence(false);
     }
@@ -338,25 +387,30 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
     detectSilence(userData, frameCount,
                   pDevice->sampleRate > 0 ? pDevice->sampleRate
                                           : userData->deviceConfig.sampleRate);
+  }
+  // Nothing is kept or written while the recording is paused.
+  if (!userData->isRecording || userData->isRecordingPaused)
+    return;
 
+  const size_t samples =
+      (size_t)frameCount * userData->deviceConfig.capture.channels;
+  // Audio owed from before a silence ended comes first, a few callbacks'
+  // worth at a time.
+  writeOwedAudio(userData, samples * kPreRollDrainRate);
+
+  if (userData->isDetectingSilence && delayed_silence_started) {
     // Keep the audio of a silence, every channel of it: the last seconds
-    // are written when a sound starts. None of it is kept while the
-    // recording is paused.
-    if (delayed_silence_started && userData->isRecording &&
-        !userData->isRecordingPaused &&
-        userData->secondsOfAudioToWriteBefore > 0 && circularBuffer) {
-      circularBuffer->push(capturedFloat,
-                           frameCount * userData->deviceConfig.capture.channels);
-    }
-
-    if (!delayed_silence_started && userData->isRecording &&
-        !userData->isRecordingPaused) {
-      writeRecording(userData, captured, frameCount);
-    }
+    // are written when a sound starts.
+    if (userData->secondsOfAudioToWriteBefore > 0 && circularBuffer &&
+        capturedFloat != nullptr)
+      circularBuffer->push(capturedFloat, (unsigned int)samples);
+  } else if (pre_roll_owed > 0 && capturedFloat != nullptr) {
+    // Behind the audio still owed, so that the file keeps the order. The
+    // buffer has room: more than this callback was just written out of it.
+    circularBuffer->push(capturedFloat, (unsigned int)samples);
+    pre_roll_owed += samples;
   } else {
-    if (userData->isRecording && !userData->isRecordingPaused) {
-      writeRecording(userData, captured, frameCount);
-    }
+    writeRecording(userData, captured, frameCount);
   }
 }
 
@@ -724,16 +778,31 @@ void Capture::setSilenceDuration(float silenceDuration) {
 
 void Capture::setSecondsOfAudioToWriteBefore(
     float secondsOfAudioToWriteBefore) {
-  std::lock_guard<FastMutex> lock(recordMutex);
-  this->secondsOfAudioToWriteBefore = secondsOfAudioToWriteBefore;
+  // A NaN or an infinity changes nothing, as for the filter parameters; the
+  // rest is kept in [0, kMaxSecondsOfAudioToWriteBefore].
+  if (!std::isfinite(secondsOfAudioToWriteBefore))
+    return;
+  const float seconds = std::min(std::max(secondsOfAudioToWriteBefore, 0.0f),
+                                 kMaxSecondsOfAudioToWriteBefore);
   // Whole frames, so that the oldest audio leaves the buffer a frame at a
-  // time and the channels stay in their order. Nothing for a value that is
-  // not above zero, a NaN included.
-  ma_uint32 frames = 0;
-  if (secondsOfAudioToWriteBefore > 0)
-    frames = (ma_uint32)(secondsOfAudioToWriteBefore * deviceConfig.sampleRate);
-  circularBuffer = std::make_unique<CircularBuffer<float>>(
-      frames * deviceConfig.capture.channels);
+  // time and the channels stay in their order. The buffers are built before
+  // the lock is taken: the audio thread waits only for them to be swapped.
+  const size_t channels = deviceConfig.capture.channels;
+  const size_t frames = (size_t)((double)seconds * deviceConfig.sampleRate);
+  auto buffer = std::make_unique<CircularBuffer<float>>(
+      (unsigned int)(frames * channels));
+  std::vector<float> scratch(frames > 0 ? kPreRollScratchFrames * channels : 0);
+  {
+    std::lock_guard<FastMutex> lock(recordMutex);
+    // The audio still owed is written before its buffer goes.
+    if (isRecording)
+      writeAllOwedAudio(this);
+    pre_roll_owed = 0;
+    this->secondsOfAudioToWriteBefore = seconds;
+    circularBuffer.swap(buffer);
+    pre_roll_scratch.swap(scratch);
+  }
+  // The old buffers are freed here, without the lock.
 }
 
 CaptureErrors Capture::startRecording(const char *path,
@@ -764,6 +833,10 @@ void Capture::setPauseRecording(bool pause) {
   std::lock_guard<FastMutex> lock(recordMutex);
   if (!mInited || !isRecording)
     return;
+  // What was recorded before the pause and is still owed goes to the file
+  // now: nothing is written while paused.
+  if (pause)
+    writeAllOwedAudio(this);
   isRecordingPaused = pause;
 }
 
@@ -776,6 +849,10 @@ void Capture::stopRecording() {
 void Capture::closeRecording() {
   {
     std::lock_guard<FastMutex> lock(recordMutex);
+    // The audio still owed is part of the recording.
+    if (isRecording)
+      writeAllOwedAudio(this);
+    pre_roll_owed = 0;
     isRecording = false;
     circularBuffer.reset();
   }

@@ -86,8 +86,11 @@ public:
   /// silence.
   float silenceDuration;
 
-  /// ms of audio to write occurred before starting recording againg after
-  /// silence.
+  /// The most seconds setSecondsOfAudioToWriteBefore() keeps.
+  static constexpr float kMaxSecondsOfAudioToWriteBefore = 60.0f;
+
+  /// The seconds of a silence written when a sound starts again, as applied:
+  /// in [0, kMaxSecondsOfAudioToWriteBefore].
   float secondsOfAudioToWriteBefore;
 
   ///

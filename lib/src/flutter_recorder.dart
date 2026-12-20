@@ -197,7 +197,9 @@ interface class Recorder {
   /// silence.
   ///
   /// [secondsOfAudioToWriteBefore] seconds of audio to write occurred before
-  /// starting recording againg after silence. Default to 0 seconds.
+  /// starting recording againg after silence. Default to 0 seconds. At most
+  /// 60 seconds: a larger value keeps 60, a negative one keeps nothing, and
+  /// NaN or an infinite value is ignored.
   /// ```text
   /// |*** silence ***|******** recording *********|
   ///                 ^ start of recording
