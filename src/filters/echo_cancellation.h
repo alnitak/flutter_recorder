@@ -60,7 +60,7 @@ private:
     std::unordered_map<Params, ParamInfo> mParams;
     std::vector<float> mValues;
 
-    FastMutex mMutex;
+    mutable FastMutex mMutex;
 
     std::vector<spx_int16_t> mMicFifo;
     std::vector<spx_int16_t> mRefFifo;
