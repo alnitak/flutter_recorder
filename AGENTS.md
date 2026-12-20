@@ -398,7 +398,7 @@ Sanitizers: AddressSanitizer + UBSan (`-fsanitize=address,undefined`) and Thread
 
 ## CI/CD
 
-Continuous integration is configured in [`.github/workflows/analyze.yaml`](.github/workflows/analyze.yaml). The workflow runs on `ubuntu-latest`, on pushes and pull requests to `main`, and performs:
+Continuous integration is configured in [`.github/workflows/analyze.yaml`](.github/workflows/analyze.yaml), on pushes and pull requests to `main`. The job `build` runs on `ubuntu-latest` and performs:
 
 - `flutter doctor` — verify Flutter installation.
 - `flutter pub get` — install dependencies.
@@ -406,7 +406,13 @@ Continuous integration is configured in [`.github/workflows/analyze.yaml`](.gith
 - `dart format -o none --set-exit-if-changed .` — enforce formatting.
 - `flutter pub publish --dry-run` — validate pub.dev requirements.
 
-The workflow does not run `flutter test`: the tests run locally.
+Three more jobs run `flutter test --concurrency=2`:
+
+- `test-macos` (`macos-latest`): the harnesses, linked with the Xiph libraries of `macos/libs`; `leaks --atExit`.
+- `test-linux` (`ubuntu-latest`, x86-64): installs `libasound2-dev`, `clang` and `pkg-config`, and lowers `vm.mmap_rnd_bits` to 28, without which ThreadSanitizer cannot map its memory on recent kernels. The harnesses link the prebuilt `linux/libs` and run under LeakSanitizer in their AddressSanitizer builds.
+- `test-windows` (`windows-latest`, x64): the plugin built with MSVC and the bundled DLLs (`windows_native_loading_test.dart`); the harnesses are skipped.
+
+No job has `emcc`: the WebAssembly cases are skipped in CI. `node` is on the runners, so the Node scripts run.
 
 ## Platform-Specific Notes
 
