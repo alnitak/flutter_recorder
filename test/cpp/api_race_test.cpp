@@ -10,6 +10,8 @@
 // matches its allocation.
 //
 // usage: api_race_test <callbacks|stream|record|filters|viz> <seconds> <folder>
+// The main thread goes on past <seconds> until it has made kMinRounds rounds
+// (a sanitizer build on a slow machine is slow), for at most kMaxSeconds.
 //   callbacks  register and retire the Dart callbacks while streaming, with
 //              silence detection on (a hot restart, an engine that goes away)
 //   stream     start and stop the streaming, PCM and Opus
@@ -143,10 +145,18 @@ int main(int argc, char **argv) {
   });
 
   std::vector<float> playback(480 * kChannels, 0.1f);
+  // Enough rounds to have raced, whatever the speed of the build: on until
+  // kMinRounds past <seconds>, up to kMaxSeconds.
+  constexpr long kMinRounds = 10;
+  constexpr double kMaxSeconds = 60;
   long rounds = 0;
-  const auto end = std::chrono::steady_clock::now() +
-                   std::chrono::duration<double>(seconds);
-  for (; std::chrono::steady_clock::now() < end; rounds++) {
+  const auto start = std::chrono::steady_clock::now();
+  const auto end = start + std::chrono::duration<double>(seconds);
+  const auto limit = start + std::chrono::duration<double>(kMaxSeconds);
+  for (;; rounds++) {
+    const auto now = std::chrono::steady_clock::now();
+    if ((now >= end && rounds >= kMinRounds) || now >= limit)
+      break;
     progress.store(rounds);
     if (scenario == "callbacks") {
       flutter_recorder_startStreamingData(rounds % 4 == 3 ? streamingFormatOpus
@@ -223,8 +233,8 @@ int main(int argc, char **argv) {
               "%ld visualization events, %ld torn windows\n",
               scenario.c_str(), rounds, gStream.load(), gSilence.load(),
               gNotification.load(), gViz.load(), gTorn.load());
-  if (rounds < 10) {
-    std::printf("FAIL: too few rounds\n");
+  if (rounds < kMinRounds) {
+    std::printf("FAIL: too few rounds in %.0f s\n", kMaxSeconds);
     return 1;
   }
   const bool streams = scenario == "callbacks" || scenario == "stream";
