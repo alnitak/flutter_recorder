@@ -1,3 +1,7 @@
+## 2.1.1 (X Xxx 2026)
+- fix(aec): ignore non-finite filter parameters and lock getParamValue. Thanks to @vefose #73
+- fix: setting a filter parameter to NaN or infinity is now ignored. Before, the parameter could read back NaN, or go back to its default when the filter was added or the sample rate changed.
+
 ## 2.1.0 (6 Dec 2026)
 - **FFT smoothing**: `setFftSmoothing(smooth, attack: ...)` smooths rising and falling bins with separate factors. New `fftSmoothing` and `fftAttack` getters.
 - **Behaviour change**: `setFftSmoothing(smooth)` and the default now smooth falling bins only; a rising bin is followed at once. Pass `attack` equal to `smooth` for the previous look.

@@ -16,6 +16,9 @@ public:
     virtual float getParamMin(int param) const = 0;
     virtual float getParamDef(int param) const = 0;
     virtual std::string getParamName(int param) const = 0;
+    // Must ignore an unknown param and a NaN or infinite value: the exported
+    // C function passes the value on unchecked, and a NaN cast to an integer
+    // is undefined behavior.
     virtual void setParamValue(int param, float value) = 0;
     virtual float getParamValue(int param) const = 0;
 

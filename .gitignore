@@ -27,7 +27,6 @@ migrate_working_dir/
 **/doc/api/
 .dart_tool/
 build/
-AGENTS.md
 
 # Ignore all dirs of xiph folder
 xiph/*
