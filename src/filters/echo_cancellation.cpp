@@ -162,7 +162,7 @@ std::string EchoCancellation::getParamName(int param) const
 
 void EchoCancellation::setParamValue(int param, float value)
 {
-    if (param < 0 || param >= ParamCount)
+    if (param < 0 || param >= ParamCount || !std::isfinite(value))
         return;
     const auto &range = mParams.at(static_cast<Params>(param));
     value = std::clamp(value, range.minVal, range.maxVal);
@@ -215,6 +215,7 @@ float EchoCancellation::getParamValue(int param) const
 {
     if (param < 0 || param >= ParamCount)
         return 0.0f;
+    std::lock_guard<FastMutex> lock(mMutex);
     return mValues[param];
 }
 
