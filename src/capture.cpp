@@ -1,5 +1,4 @@
 #include "capture.h"
-#include "capture_waveform_buffer.h"
 #include "circular_buffer.h"
 
 #include "analyzer.h"
@@ -25,8 +24,6 @@
 #define BUFFER_SIZE 1024                     // Buffer length in frames
 #define STREAM_BUFFER_SIZE (BUFFER_SIZE * 2) // Buffer length in frames
 #define MOVING_AVERAGE_SIZE 4                // Moving average window size
-float capturedBuffer[BUFFER_SIZE * 2];       // Captured audio buffer
-FastMutex capturedBufferMutex;         // Mutex for protecting capturedBuffer
 // Whether the level is under the threshold. It starts as not silent, so that
 // the first silence is reported after silenceDuration, as every other one.
 std::atomic<bool> is_silent{false};
@@ -306,20 +303,11 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
     }
   }
 
-  // Waveform, FFT and volume APIs are defined only for f32 capture. Keep their
-  // buffer format-specific and bounded even when a backend delivers a larger
-  // callback than the requested period size.
+  // The level, the visualization and the audio kept from before a sound are
+  // defined only for f32 capture: any other format is not read as float.
   float *capturedFloat = nullptr;
   if (userData->deviceConfig.capture.format == ma_format_f32) {
     capturedFloat = static_cast<float *>(captured);
-    std::lock_guard<FastMutex> lock(capturedBufferMutex);
-    copyCaptureWaveformBuffer(
-        capturedBuffer, sizeof(capturedBuffer) / sizeof(capturedBuffer[0]),
-        capturedFloat, userData->deviceConfig.capture.format, frameCount,
-        userData->deviceConfig.capture.channels);
-  }
-
-  if (capturedFloat != nullptr) {
     calculateEnergy(capturedFloat, frameCount,
                     userData->deviceConfig.capture.channels);
     Analyzer::instance().onAudioData(capturedFloat, frameCount,
