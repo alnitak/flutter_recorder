@@ -25,7 +25,11 @@
 #endif
 #endif
 
-Capture capture;
+// Never destroyed: the device is closed at exit by deinitAtExit(), before any
+// static object goes away. A destructor would close it later, among the
+// static objects of the other files that the audio thread uses, and on
+// Windows after the device's thread has been ended (see deinitAtExit()).
+Capture &capture = *new Capture();
 std::unique_ptr<Filters> mFilters = std::make_unique<Filters>(0);
 
 std::atomic<dartSilenceChangedCallback_t> nativeSilenceChangedCallback{nullptr};
@@ -484,6 +488,47 @@ FFI_PLUGIN_EXPORT void flutter_recorder_freeListCaptureDevices(
     }
 }
 
+namespace {
+  void deinitLocked()
+  {
+    if (capture.isRecording)
+        capture.stopRecording();
+    capture.stopStreamingData();
+    capture.stop();
+    capture.dispose();
+
+    {
+        dart_callbacks::Registration registration;
+        dartSilenceChangedCallback = nullptr;
+        dartStreamDataCallback = nullptr;
+    }
+    Analyzer::instance().setDataCallback(nullptr);
+    Analyzer::instance().setVisualizationEnabled(false);
+  }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+  // Whether deinitAtExit() is registered. Under device_lifecycle_mutex.
+  bool exitHandlerRegistered = false;
+
+  /// Closes the device when the process ends without deinit(): an app that
+  /// quits, dart:io exit(). Registered with atexit() by the first
+  /// initialization, after every static object of the plugin was built, so
+  /// it runs before any of them is destroyed, while the device's thread
+  /// still runs: the device is stopped, a recording still open is closed.
+  ///
+  /// Not on Windows: there the exit functions of a DLL run when the DLL is
+  /// detached from the process, after ExitProcess has ended every other
+  /// thread, the device's included. Stopping the device would wait for that
+  /// thread forever; nothing is closed and the system takes the device back.
+  void deinitAtExit()
+  {
+    joinTeardownThread();
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    deinitLocked();
+  }
+#endif
+} // namespace
+
 FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
     int deviceID,
     int pcmFormat,
@@ -505,28 +550,15 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
         mFilters->setSampleRate(sampleRate);
     }
     CaptureErrors res = capture.init(mFilters.get(), deviceID, (PCMFormat)pcmFormat, sampleRate, channels, androidInputPreset, iosInputPreset);
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    if (res == captureNoError && !exitHandlerRegistered)
+    {
+        exitHandlerRegistered = std::atexit(deinitAtExit) == 0;
+    }
+#endif
 
     return res;
 }
-
-namespace {
-  void deinitLocked()
-  {
-    if (capture.isRecording)
-        capture.stopRecording();
-    capture.stopStreamingData();
-    capture.stop();
-    capture.dispose();
-
-    {
-        dart_callbacks::Registration registration;
-        dartSilenceChangedCallback = nullptr;
-        dartStreamDataCallback = nullptr;
-    }
-    Analyzer::instance().setDataCallback(nullptr);
-    Analyzer::instance().setVisualizationEnabled(false);
-  }
-} // namespace
 
 FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
 {

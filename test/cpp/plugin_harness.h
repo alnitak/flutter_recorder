@@ -19,7 +19,7 @@
 #include <cstdlib>
 #include <thread>
 
-extern Capture capture; // src/flutter_recorder.cpp
+extern Capture &capture; // src/flutter_recorder.cpp
 void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
                    ma_uint32 frameCount);
 

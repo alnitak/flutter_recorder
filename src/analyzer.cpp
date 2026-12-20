@@ -20,8 +20,11 @@
 #endif
 
 Analyzer &Analyzer::instance() {
-  static Analyzer instance;
-  return instance;
+  // Never destroyed. Built after the global Capture, a static instance would
+  // be destroyed before it at exit, while the device can still call
+  // onAudioData() and the closing of the device stops the visualization.
+  static Analyzer *const instance = new Analyzer();
+  return *instance;
 }
 
 namespace {

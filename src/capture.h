@@ -118,7 +118,7 @@ public:
   WriteAudio::OpusOggWriter opusWriter;
 
   /// the number of bytes per sample
-  int bytesPerSample;
+  int bytesPerSample = 0;
 
   /// true when native loopback to speaker is enabled in duplex mode.
   /// The audio thread reads it.
@@ -136,20 +136,23 @@ private:
   /// writers.
   void closeRecording();
 
-  ma_context context;
-  ma_device_info *pPlaybackInfos;
-  ma_uint32 playbackCount;
-  ma_device_info *pCaptureInfos;
-  ma_uint32 captureCount;
-  ma_result result;
-  ma_device device;
+  // The miniaudio structures start zeroed, as miniaudio expects of a device
+  // that was never initialized (its state reads uninitialized), wherever the
+  // Capture lives.
+  ma_context context{};
+  ma_device_info *pPlaybackInfos = nullptr;
+  ma_uint32 playbackCount = 0;
+  ma_device_info *pCaptureInfos = nullptr;
+  ma_uint32 captureCount = 0;
+  ma_result result = MA_SUCCESS;
+  ma_device device{};
 
-  int mDeviceID;
-  PCMFormat mPcmFormat;
-  unsigned int mSampleRate;
-  unsigned int mChannels;
-  int mAndroidInputPreset;
-  int mIosInputPreset;
+  int mDeviceID = 0;
+  PCMFormat mPcmFormat = pcm_u8;
+  unsigned int mSampleRate = 0;
+  unsigned int mChannels = 0;
+  int mAndroidInputPreset = 0;
+  int mIosInputPreset = 0;
 
   /// true when the capture device is initialized. The audio thread reads it.
   std::atomic<bool> mInited;
@@ -164,12 +167,12 @@ private:
   /// The context devices are listed on, initialized on the first listing and
   /// kept: one initialized on every listing was never uninitialized, and on
   /// WASAPI each kept a thread of its own. Left to the OS at exit.
-  ma_context mEnumContext;
+  ma_context mEnumContext{};
   bool mEnumContextInited;
 
   /// The chosen input device's id, copied out of the device list, which the
   /// next listing replaces.
-  ma_device_id mCaptureDeviceId;
+  ma_device_id mCaptureDeviceId{};
 };
 
 #endif // CAPTURE_H

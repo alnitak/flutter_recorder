@@ -70,9 +70,9 @@ void main() {
     test(
       'listCaptureDevices reuses mEnumContext and avoids AVAudioSession',
       () {
-        expect(captureH, contains('ma_context mEnumContext;'));
+        expect(captureH, contains('ma_context mEnumContext{};'));
         expect(captureH, contains('bool mEnumContextInited;'));
-        expect(captureH, contains('ma_device_id mCaptureDeviceId;'));
+        expect(captureH, contains('ma_device_id mCaptureDeviceId{};'));
 
         expect(captureCpp, contains('if (!mEnumContextInited)'));
         expect(
