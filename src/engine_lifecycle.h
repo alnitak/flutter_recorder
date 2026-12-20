@@ -40,7 +40,11 @@ extern "C"
   /// Retire all Dart callables regardless of engine ID.
   FFI_PLUGIN_EXPORT void flutter_recorder_clearDartCallbackRegistrations(void);
 
-  /// Retire [engine_id]'s callables and queue the recorder teardown if owned.
+  /// Retire [engine_id]'s callables and, if it owns the recorder, deinitialize
+  /// the recorder on a thread of its own. That thread waits for the device
+  /// calls in progress (init, deinit, start, stop, setLoopback), and does
+  /// nothing if prepareEngineInit() has been called since this request. It is
+  /// joined by the next request, by flutter_recorder_init() and at exit.
   FFI_PLUGIN_EXPORT bool flutter_recorder_requestEngineTeardownForEngine(int64_t engine_id);
 
   /// Invoked as a Dart NativeFinalizer when an isolate is destroyed/restarted.

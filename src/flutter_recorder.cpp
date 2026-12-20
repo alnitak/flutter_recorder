@@ -44,6 +44,36 @@ namespace {
   int64_t nativeInitOwnerEngineId = dart_callbacks::kNoEngineId;
   uint64_t engineInitGeneration = 0;
   uint64_t engineShutdownEpoch = 0;
+  // The thread of the last teardown request, under engine_lifecycle_mutex.
+  // Joined by the next request, by flutter_recorder_init and at exit.
+  std::thread teardownThread;
+
+  // Serializes what opens, starts, stops and closes the capture device:
+  // flutter_recorder_init, _deinit, _start, _stop, _setLoopback and the
+  // teardown thread, which run on the Dart thread or on a thread of their
+  // own. Never taken by the audio thread. Taken before
+  // engine_lifecycle_mutex, never after it.
+  std::mutex device_lifecycle_mutex;
+
+  void deinitLocked();
+
+  /// Waits for the thread of the last teardown request, if there is one.
+  /// Call it with no lock held: that thread takes both.
+  void joinTeardownThread() {
+    std::thread finished;
+    {
+      std::lock_guard<std::mutex> guard(engine_lifecycle_mutex);
+      finished = std::move(teardownThread);
+    }
+    if (finished.joinable())
+      finished.join();
+  }
+
+  /// Joins the teardown thread at exit, before the globals above it, which
+  /// that thread uses, are destroyed.
+  struct TeardownThreadJoiner {
+    ~TeardownThreadJoiner() { joinTeardownThread(); }
+  } teardownThreadJoiner;
 
   void clearDartCallbackPointersLocked() {
     dartSilenceChangedCallback = nullptr;
@@ -339,20 +369,38 @@ FFI_PLUGIN_EXPORT void flutter_recorder_clearDartCallbackRegistrations(void)
 
 FFI_PLUGIN_EXPORT bool flutter_recorder_requestEngineTeardownForEngine(int64_t engine_id)
 {
+    uint64_t generation;
     {
         std::lock_guard<std::mutex> guard(engine_lifecycle_mutex);
         if (engine_id == dart_callbacks::kNoEngineId || nativeInitOwnerEngineId != engine_id)
             return false;
         ++engineShutdownEpoch;
         nativeInitOwnerEngineId = dart_callbacks::kNoEngineId;
+        generation = engineInitGeneration;
     }
 
     flutter_recorder_clearDartCallbackRegistrationsForEngine(engine_id);
 
-    std::thread teardownWorker([]() {
-        flutter_recorder_deinit();
+    std::thread worker([generation]() {
+        std::lock_guard<std::mutex> device(device_lifecycle_mutex);
+        {
+            std::lock_guard<std::mutex> guard(engine_lifecycle_mutex);
+            // Another engine has prepared an initialization since the
+            // request: the device may already be its own, and its
+            // Capture::init() closes what is left of this one.
+            if (engineInitGeneration != generation)
+                return;
+        }
+        deinitLocked();
     });
-    teardownWorker.detach();
+    std::thread previous;
+    {
+        std::lock_guard<std::mutex> guard(engine_lifecycle_mutex);
+        previous = std::move(teardownThread);
+        teardownThread = std::move(worker);
+    }
+    if (previous.joinable())
+        previous.join();
     return true;
 }
 
@@ -442,6 +490,10 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
     int androidInputPreset,
     int iosInputPreset)
 {
+    // A teardown asked for by a previous engine has run by now, or does
+    // nothing: this engine has prepared its initialization.
+    joinTeardownThread();
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
     if (!mFilters)
     {
         mFilters = std::make_unique<Filters>(sampleRate);
@@ -455,8 +507,9 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
     return res;
 }
 
-FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
-{
+namespace {
+  void deinitLocked()
+  {
     if (capture.isRecording)
         capture.stopRecording();
     capture.stopStreamingData();
@@ -470,6 +523,13 @@ FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
     }
     Analyzer::instance().setDataCallback(nullptr);
     Analyzer::instance().setVisualizationEnabled(false);
+  }
+} // namespace
+
+FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
+{
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    deinitLocked();
 }
 
 FFI_PLUGIN_EXPORT int flutter_recorder_isInited()
@@ -484,6 +544,7 @@ FFI_PLUGIN_EXPORT int flutter_recorder_isDeviceStarted()
 
 FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_start()
 {
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
     if (!capture.isInited())
         return captureNotInited;
     return capture.start();
@@ -491,6 +552,7 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_start()
 
 FFI_PLUGIN_EXPORT void flutter_recorder_stop()
 {
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
     Analyzer::instance().setVisualizationEnabled(false);
     if (capture.isRecording)
         capture.stopRecording();
@@ -592,6 +654,7 @@ FFI_PLUGIN_EXPORT void flutter_recorder_setFftDecibelRange(float minDecibels, fl
 
 FFI_PLUGIN_EXPORT void flutter_recorder_setLoopback(bool enable)
 {
+    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
     if (capture.isLoopback() == enable)
         return;
     capture.setLoopback(enable);
