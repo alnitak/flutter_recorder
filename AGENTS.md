@@ -168,6 +168,7 @@ A hot restart or a destroyed `FlutterEngine` takes the Dart isolate away without
   - `flutter_recorder_clearDartCallbackRegistrationsForEngine` — retire the callables of an engine (Android `onPreEngineRestart`; the Darwin handshake; macOS `applicationWillTerminate`). `Recorder.init()` calls the all-engines form when it finds the device already initialized, which is what a hot restart looks like from Dart.
   - `flutter_recorder_requestEngineTeardownForEngine` — retire the callables and deinitialize the recorder on a thread of its own (Android `onEngineWillDestroy` / `onDetachedFromEngine`; iOS `detachFromEngineForRegistrar`; macOS `dealloc`). The thread does nothing if another engine has called `prepareEngineInit` since the request (the generation changed): that engine's `init` closes what is left. It is joined by the next request, by `flutter_recorder_init` and at exit.
   - `flutter_recorder_retireDartCallbacksFinalizer` — a `NativeFinalizer` that `recorder_io.dart` attaches to a token it holds while its callables are registered: it runs if the isolate goes away without `deinit()`.
+- `recorder_io.dart` closes its callables only after it has retired their registration itself (`disposeNativeCallables()`, called by `deinit()` and before new callables are registered): the per-engine form, or the all-engines form when the engine id is unknown.
 
 ### Threading Model
 
@@ -349,6 +350,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `darwin_engine_lifecycle_test.dart` — the iOS/macOS engine handshake of `darwin_engine_lifecycle.dart`, against a mocked method channel.
   - `engine_teardown_test.dart` — builds and runs `test/cpp/engine_teardown_test.cpp` (macOS and Linux) in a plain build (miniaudio's assertions on), a release build and a ThreadSanitizer build.
   - `echo_cancellation_metadata_test.dart` — `EchoCancellationEnum` indices, parameter count and ranges.
+  - `ffi_memory_test.dart` — reads `recorder_io.dart`: the callables are retired before they are closed, and the path given to `startRecording` is freed.
   - `echo_cancellation_test.dart` — a NaN or infinite filter parameter set from Dart changes nothing; on macOS it builds and runs `test/cpp/echo_cancellation_test.cpp` with ASan/UBSan, with the flags of the build hook and with those of Android.
   - `opensl_capture_shutdown_test.dart` — reads `src/miniaudio.h` for the order in which the OpenSL capture is stopped.
   - `recorder_device_notification_test.dart` — `RecorderDeviceNotification` values and the notification stream.

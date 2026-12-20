@@ -161,6 +161,9 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   void disposeNativeCallables() {
+    // Native threads may call the callables until their registration is
+    // retired (a device notification can come at any time): retire it first.
+    _retireDartCallbacks();
     if (_lifecycleToken != null) {
       _isolateFinalizer.detach(_lifecycleToken!);
       _lifecycleToken = null;
@@ -178,6 +181,21 @@ class RecorderFfi extends RecorderImpl {
   @override
   void clearDartCallbackRegistrations() {
     bindings.flutter_recorder_clearDartCallbackRegistrations();
+  }
+
+  /// Retires the registration of this isolate's callables, if it has one.
+  /// With an engine id only this engine's registration is retired: another
+  /// engine may own the recorder by now.
+  void _retireDartCallbacks() {
+    if (_lifecycleToken == null) return;
+    final engineId = currentEngineId;
+    if (engineId == -1) {
+      bindings.flutter_recorder_clearDartCallbackRegistrations();
+    } else {
+      bindings.flutter_recorder_clearDartCallbackRegistrationsForEngine(
+        engineId,
+      );
+    }
   }
 
   @override
@@ -516,9 +534,13 @@ class RecorderFfi extends RecorderImpl {
       throw RecorderInvalidFileNameException(errorDescription);
     }
 
-    final error = bindings.flutter_recorder_startRecording(
-      path.toNativeUtf8().cast(),
-      format.value,
+    // The native side has opened the file when the call returns, and keeps
+    // nothing of the string.
+    final error = using(
+      (Arena arena) => bindings.flutter_recorder_startRecording(
+        path.toNativeUtf8(allocator: arena).cast(),
+        format.value,
+      ),
     );
     if (CaptureErrors.fromValue(error) != CaptureErrors.captureNoError) {
       throw RecorderCppException.fromRecorderError(

@@ -3,6 +3,7 @@
 - fix: the app could freeze at a hot restart, or when its engine was destroyed, while the audio visualization was on (an ANR on Android).
 - fix: the app could crash at a hot restart, or when its engine was destroyed, while streaming or detecting silence; the stream chunks produced at that moment are no longer leaked.
 - fix: initializing the recorder right after a Flutter engine that used it was destroyed (a recreated Activity, add-to-app) could hang, crash, or leave the new recorder closed.
+- fix: a small memory leak at every `startRecording()`, and a possible crash when a device notification (a route change, an interruption) arrived during `deinit()`.
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 
 ## 2.1.1 (20 Dec 2026)
