@@ -47,6 +47,8 @@
 // thread, when a pointer to something of the audio thread is no longer good.
 typedef void (*dartSilenceChangedCallback_t)(bool isSilent, float energyDb);
 
+// A chunk is a block of malloc the receiver owns: it frees it with
+// flutter_recorder_nativeFree() once it has read it.
 typedef void (*dartStreamDataCallback_t)(const unsigned char * data, const int dataLength);
 
 #endif // COMMON_H

@@ -19,6 +19,12 @@ struct CaptureDevice {
   unsigned int id;
 };
 
+/// The capture device, and what the audio thread does with each block:
+/// data_callback() in capture.cpp runs on the audio thread (miniaudio's
+/// device thread). The other members are called from the control thread.
+/// Each field the audio thread uses names the lock that protects it
+/// (streamMutex and recordMutex are in capture.cpp), or is atomic; the
+/// threading model of AGENTS.md lists the rest.
 class Capture {
 public:
   Capture();
@@ -74,47 +80,50 @@ public:
 
   float getVolumeDb();
 
+  /// Written by init() while no device runs; the audio thread reads it.
   ma_device_config deviceConfig;
 
-  /// Wheter or not the callback is detecting silence.
+  /// Whether the callback is detecting silence. Under recordMutex.
   bool isDetectingSilence;
 
-  /// The threshold for detecting silence.
+  /// The threshold for detecting silence, in dB. Under recordMutex.
   float silenceThresholdDb;
 
-  /// The duration of silence in seconds after which the silence is considered
-  /// silence.
+  /// How long, in seconds, the level must stay under the threshold to be a
+  /// silence. Under recordMutex.
   float silenceDuration;
 
   /// The most seconds setSecondsOfAudioToWriteBefore() keeps.
   static constexpr float kMaxSecondsOfAudioToWriteBefore = 60.0f;
 
   /// The seconds of a silence written when a sound starts again, as applied:
-  /// in [0, kMaxSecondsOfAudioToWriteBefore].
+  /// in [0, kMaxSecondsOfAudioToWriteBefore]. Under recordMutex.
   float secondsOfAudioToWriteBefore;
 
-  ///
+  /// The WAV writer. The audio thread writes with recordMutex held, while
+  /// isRecording is set.
   WriteAudio::Wav wav;
 
-  /// true when the capture device is recording.
+  /// true while recording. Under recordMutex.
   bool isRecording;
 
-  /// true when the capture device is paused.
+  /// true while the recording is paused. Under recordMutex.
   bool isRecordingPaused;
 
-  /// true when the capture device is streaming data.
+  /// true while streaming. Under streamMutex.
   bool isStreamingData;
 
-  /// The selected format for recording.
+  /// The format of the recording. Under recordMutex.
   RecordingFormat recordingFormat;
 
-  /// The selected format for streaming.
+  /// The format of the streaming. Under streamMutex.
   StreamingFormat streamingFormat;
 
-  /// Opus encoder pipeline used while streaming.
+  /// The Opus encoder of the streaming. Under streamMutex: built before the
+  /// lock is taken, destroyed after it is released.
   std::unique_ptr<OpusEncoderPipeline> streamOpusPipeline;
 
-  /// Opus Ogg writer used while recording.
+  /// The Ogg Opus writer. As wav: written with recordMutex held.
   WriteAudio::OpusOggWriter opusWriter;
 
   /// the number of bytes per sample
@@ -127,6 +136,8 @@ public:
   void setLoopback(bool enable);
   bool isLoopback() const;
 
+  /// The filters the audio thread runs, with Filters::mutex held. Set by
+  /// init().
   Filters *mFilters;
 
   CaptureErrors reinitDevice();

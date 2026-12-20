@@ -24,12 +24,11 @@ struct FilterObject
     }
 };
 
-/// Class to manage global filters.
+/// The filters applied to the captured audio, in the order they were added,
+/// at most one of each type, and the parameters set for each type (kept when
+/// the filter is removed, and given to it when it is added again).
 class Filters
 {
-    /// Setting the global filter to NULL will clear the global filter.
-    /// The default maximum number of global filters active is 4, but this
-    /// can be changed in a global constant in soloud.h (and rebuilding SoLoud).
 public:
     Filters(unsigned int samplerate);
     ~Filters();
@@ -48,10 +47,11 @@ public:
     
     std::vector<std::string> getFilterParamNames(RecorderFilterType filterType);
     
-    /// If [handle]==0 the operation is done to global filters.
+    /// Stores the value and gives it to the filter, if active. NaN and
+    /// infinities change nothing.
     void setFilterParams(RecorderFilterType filterType, int attributeId, float value);
     
-    /// If [handle]==0 the operation is done to global filters.
+    /// The value of the active filter, or the stored one, or the default.
     float getFilterParams(RecorderFilterType filterType, int attributeId);
     
     void feedPlaybackData(const void *pData, ma_uint32 frameCount, unsigned int channels, ma_format format);
@@ -67,4 +67,4 @@ public:
     std::map<RecorderFilterType, std::map<int, float>> mStoredParams;
 };
 
-#endif // PLAYER_H
+#endif // FILTERS_H

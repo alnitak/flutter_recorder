@@ -649,9 +649,10 @@ FFI_PLUGIN_EXPORT void flutter_recorder_stopRecording()
 
 FFI_PLUGIN_EXPORT void flutter_recorder_getVolumeDb(float *volumeDb)
 {
+    // -100, as Recorder.getVolumeDb() gives before init.
     if (!capture.isInited())
     {
-        *volumeDb = 0;
+        *volumeDb = -100;
         return;
     }
     *volumeDb = capture.getVolumeDb();

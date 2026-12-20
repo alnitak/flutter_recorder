@@ -221,7 +221,7 @@ Recorder.instance.setWebAudioConstraints(
 
 
 #### Linux
-- [`GStreamer`](https://gstreamer.freedesktop.org/documentation/installing/index.html?gi-language=c) is installed by default on most distributions, but if not, please [install it](https://gstreamer.freedesktop.org/documentation/installing/on-linux.html?gi-language=c) through your distribution's package manager.
+- Audio is captured through ALSA: the ALSA development package is all that is needed to build (see [Linux](#linux) above). GStreamer is not used.
 - Installing Flutter using `snap` could cause compilation problems with native plugins. The only solution is to uninstall it with `sudo snap remove flutter` and install it the [official way](https://flutter-ko.dev/get-started/install/linux).
 
 ### 🤝 Using it with `flutter_soloud`

@@ -132,13 +132,14 @@ interface class Recorder {
   ///
   /// The streaming must be enabled calling [startStreamingData].
   ///
-  /// **NOTE**: Audio data must be processed as it is received. To optimize
-  /// performance, the same memory is used to store data for all incoming
-  /// streams, meaning the data will be overwritten. Therefore, you must copy
-  /// the data if you need to populate a buffer. For example, when using
-  /// **RxDart.bufferTime**, it will fill a **List** of `AudioDataContainer`
-  /// objects, but when you attempt to read them, you will find that all
-  /// the items contain the same data.
+  /// Each event carries its own copy of the audio, so the containers can be
+  /// kept, for example in a list filled by **RxDart.bufferTime**.
+  ///
+  /// With [StreamingFormat.pcm] each event holds 2048 frames in the format
+  /// and channels given to [init]. With [StreamingFormat.opus] each event is
+  /// one Opus packet of 20 ms, prefixed with its length (see
+  /// [startStreamingData]). When the streaming stops, the audio captured
+  /// after the last event (less than one event) is not delivered.
   Stream<AudioDataContainer> get uint8ListStream =>
       _recorder.impl.uint8ListStream;
 

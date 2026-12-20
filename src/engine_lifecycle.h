@@ -21,7 +21,8 @@ extern "C"
 #endif
 
   /// Claim the native engine for [owner_engine_id] before its initialization
-  /// is dispatched, and invalidate any teardown queued by a previous engine.
+  /// is dispatched. A teardown requested by a previous engine that has not run
+  /// yet then does nothing: this engine's init closes what is left.
   /// -1 means "no engine lifecycle available on this platform".
   FFI_PLUGIN_EXPORT void flutter_recorder_prepareEngineInit(int64_t owner_engine_id);
 

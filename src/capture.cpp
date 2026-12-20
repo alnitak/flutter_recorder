@@ -20,7 +20,8 @@
 #define LOG_TAG "FlutterRecorder"
 #endif
 
-// 1024 means 1/(44100*2)*1024 = 0.0116 ms
+// The period asked of the device, in frames: 1024 frames are 23.2 ms at
+// 44.1 kHz. miniaudio calls back with blocks of exactly this size.
 #define BUFFER_SIZE 1024                     // Buffer length in frames
 #define STREAM_BUFFER_SIZE (BUFFER_SIZE * 2) // Buffer length in frames
 #define MOVING_AVERAGE_SIZE 4                // Moving average window size
