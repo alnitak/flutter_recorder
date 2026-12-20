@@ -687,11 +687,14 @@ interface class Recorder {
   }
 
   /// Set filter param value.
+  ///
+  /// A call with a NaN or infinite value changes nothing.
   void setFilterParamValue(
     RecorderFilterType filterType,
     int attributeId,
     double value,
   ) {
+    if (!value.isFinite) return;
     _recorder.impl.setFilterParamValue(filterType, attributeId, value);
   }
 

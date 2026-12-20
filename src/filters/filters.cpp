@@ -2,6 +2,7 @@
 #include "autogain.h"
 #include "echo_cancellation.h"
 
+#include <cmath>
 #include <vector>
 #include <string>
 #include <memory>
@@ -145,6 +146,11 @@ CaptureErrors Filters::removeFilter(RecorderFilterType filterType)
 
 void Filters::setFilterParams(RecorderFilterType filterType, int attributeId, float value)
 {
+    // The stored value is given to the filter when it is added or made again
+    // for another sample rate: a NaN or infinite one would replace the last
+    // good value, which the filter itself keeps.
+    if (!std::isfinite(value))
+        return;
     mStoredParams[filterType][attributeId] = value;
     int index = isFilterActive(filterType);
     if (index >= 0)

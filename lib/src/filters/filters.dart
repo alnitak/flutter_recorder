@@ -131,6 +131,9 @@ class FilterParam {
       Recorder.instance.getFilterParamValue(_type, _attributeId);
 
   /// Set the parameter value.
+  ///
+  /// A value outside the range of the parameter, NaN or infinite, changes
+  /// nothing.
   set value(double val) {
     if (val < _min || val > _max) {
       return;
