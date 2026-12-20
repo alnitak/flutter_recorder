@@ -1,4 +1,4 @@
-## 2.1.1 (X Xxx 2026)
+## 2.1.1 (20 Dec 2026)
 - fix(aec): ignore non-finite filter parameters and lock getParamValue. Thanks to @vefose #73
 - fix: setting a filter parameter to NaN or infinity is now ignored. Before, the parameter could read back NaN, or go back to its default when the filter was added or the sample rate changed.
 
