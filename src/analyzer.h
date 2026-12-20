@@ -18,8 +18,13 @@
 ///
 /// Captures audio samples from the audio thread into a lock-free SPSC ring buffer,
 /// applies windowing (Blackman), runs real FFT transforms via PFFFT on a dedicated
-/// worker thread, applies frequency smoothing, and delivers double-buffered
-/// zero-copy pointers to Dart.
+/// worker thread, applies frequency smoothing, and delivers each window to Dart.
+///
+/// Native platforms: each packet is a copy in a block of its own, which Dart
+/// frees (see dartVisualizationCallback_t): Dart reads it after the call, when
+/// the analyzer may already be stopped. Web: the FFT runs in the audio
+/// callback and the main thread reads the analyzer's double buffers directly,
+/// for as long as the run that sent them is the current one (isRun()).
 class Analyzer {
  public:
   static constexpr int kMaxChannels = 8;
@@ -170,7 +175,7 @@ class Analyzer {
   float *m_fftSmoothed[kMaxChannels]{nullptr};
   std::atomic<int> m_pingPongIndex{0};
 
-  // Pointers arrays passed to Dart callback
+  // Web only: the pointer arrays the main thread reads.
   const float *m_wavePtrsExport[kMaxChannels]{nullptr};
   const float *m_fftPtrsExport[kMaxChannels]{nullptr};
 

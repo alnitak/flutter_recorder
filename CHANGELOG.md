@@ -1,4 +1,5 @@
 ## Unreleased
+- fix: `stop()`, `setVisualizationEnabled(false)`, or enabling the visualization again with another window size, could deliver one packet of garbage to the visualization listeners, or crash.
 - fix: the app could freeze at a hot restart, or when its engine was destroyed, while the audio visualization was on (an ANR on Android).
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 

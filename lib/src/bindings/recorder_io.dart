@@ -82,6 +82,31 @@ class RecorderFfi extends RecorderImpl {
     ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
     int fftSamples,
   ) {
+    // The packet is a block of its own (see dartVisualizationCallback_t in
+    // src/enums.h): this callback runs after the native call has returned,
+    // when the analyzer may have been stopped. Copy it, then free it.
+    try {
+      _deliverVisualizationPacket(
+        channelCount,
+        waveDataPerChannel,
+        waveSamples,
+        fftDataPerChannel,
+        fftSamples,
+      );
+    } finally {
+      if (waveDataPerChannel != ffi.nullptr) {
+        bindings.flutter_recorder_nativeFree(waveDataPerChannel.cast());
+      }
+    }
+  }
+
+  void _deliverVisualizationPacket(
+    int channelCount,
+    ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
+    int waveSamples,
+    ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
+    int fftSamples,
+  ) {
     final waveList = <Float32List>[];
     if (waveSamples > 0 && waveDataPerChannel != ffi.nullptr) {
       for (var c = 0; c < channelCount; c++) {

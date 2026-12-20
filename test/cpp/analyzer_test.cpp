@@ -57,6 +57,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -114,6 +115,16 @@ void onPacket(int channelCount, const float **, int waveSamples,
     std::lock_guard<std::mutex> l(gMutex);
     gPackets.push_back(std::move(p));
 }
+
+#ifndef __EMSCRIPTEN__
+/// Native packets are blocks the receiver frees (dartVisualizationCallback_t).
+void onNativePacket(int channelCount, const float **waveDataPerChannel, int waveSamples,
+                    const float **fftDataPerChannel, int fftSamples)
+{
+    onPacket(channelCount, waveDataPerChannel, waveSamples, fftDataPerChannel, fftSamples);
+    std::free(const_cast<float **>(waveDataPerChannel));
+}
+#endif
 
 #ifdef __EMSCRIPTEN__
 extern "C" EMSCRIPTEN_KEEPALIVE void analyzerTestOnPacket(
@@ -209,7 +220,9 @@ const double kSteadyDb = 20 * std::log10(kAmp / 2 * 0.42);
 
 void enable(Analyzer &a, int channel = VISUALIZATION_CHANNEL_MERGED, int captureChannels = 1)
 {
-    a.setDataCallback(onPacket);
+#ifndef __EMSCRIPTEN__
+    a.setDataCallback(onNativePacket);
+#endif
     a.setMinMaxDecibels(kMinDb, kMaxDb);
     CHECK(a.setVisualizationEnabled(true, kWindow, VISUALIZATION_FFT, channel, captureChannels) ==
               captureNoError,

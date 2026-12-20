@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef __EMSCRIPTEN__
@@ -504,17 +505,18 @@ static void dispatchVisualizationMainThread(int analyzer, int serial, int active
 #endif
 
 void Analyzer::dispatchToDart(int pingPong) {
+  const int waveSamples = (m_kind != VISUALIZATION_FFT) ? m_windowSize : 0;
+  const int fftSamples = (m_kind != VISUALIZATION_WAVE) ? (m_windowSize / 2) : 0;
+
+#ifdef __EMSCRIPTEN__
+  // The main thread reads the analyzer's own buffers, while the run serial
+  // says they are still the ones of this run (see dispatchVisualizationMainThread).
   for (int c = 0; c < m_activeChannels; c++) {
     m_wavePtrsExport[c] =
         (m_kind != VISUALIZATION_FFT) ? m_waveBuffers[c][pingPong] : nullptr;
     m_fftPtrsExport[c] =
         (m_kind != VISUALIZATION_WAVE) ? m_fftBuffers[c][pingPong] : nullptr;
   }
-
-  const int waveSamples = (m_kind != VISUALIZATION_FFT) ? m_windowSize : 0;
-  const int fftSamples = (m_kind != VISUALIZATION_WAVE) ? (m_windowSize / 2) : 0;
-
-#ifdef __EMSCRIPTEN__
   const int self = (int)(uintptr_t)this;
   const int serial = static_cast<int>(m_serial.load(std::memory_order_relaxed));
 #ifdef MA_ENABLE_AUDIO_WORKLETS
@@ -529,16 +531,43 @@ void Analyzer::dispatchToDart(int pingPong) {
   dispatchVisualizationMainThread(self, serial, m_activeChannels, (int)(uintptr_t)m_wavePtrsExport,
                                   waveSamples, (int)(uintptr_t)m_fftPtrsExport, fftSamples);
 #else
-  dart_callbacks::InvocationPass pass;
-  const uint64_t gen = m_callbackGeneration.load(std::memory_order_acquire);
-  if (!pass.isLive(gen)) {
+  // The Dart callable is a NativeCallable.listener: Dart reads the packet
+  // after this call has returned, when the analyzer may have been stopped
+  // and its buffers freed. So the packet is a copy, in one block that Dart
+  // frees (see dartVisualizationCallback_t).
+  const int channels = m_activeChannels;
+  const size_t pointerBytes = 2 * static_cast<size_t>(channels) * sizeof(float *);
+  const size_t sampleCount =
+      static_cast<size_t>(channels) * static_cast<size_t>(waveSamples + fftSamples);
+  void *block = std::malloc(pointerBytes + sampleCount * sizeof(float));
+  if (block == nullptr) {
     return;
   }
-  const auto cb = m_callback.load(std::memory_order_acquire);
-  if (cb == nullptr) {
-    return;
+  const float **wave = static_cast<const float **>(block);
+  const float **fft = wave + channels;
+  float *samples = reinterpret_cast<float *>(static_cast<char *>(block) + pointerBytes);
+  for (int c = 0; c < channels; c++) {
+    wave[c] = nullptr;
+    fft[c] = nullptr;
+    if (waveSamples > 0) {
+      std::memcpy(samples, m_waveBuffers[c][pingPong], waveSamples * sizeof(float));
+      wave[c] = samples;
+      samples += waveSamples;
+    }
+    if (fftSamples > 0) {
+      std::memcpy(samples, m_fftBuffers[c][pingPong], fftSamples * sizeof(float));
+      fft[c] = samples;
+      samples += fftSamples;
+    }
   }
 
-  cb(m_activeChannels, m_wavePtrsExport, waveSamples, m_fftPtrsExport, fftSamples);
+  dart_callbacks::InvocationPass pass;
+  const uint64_t gen = m_callbackGeneration.load(std::memory_order_acquire);
+  const auto cb = m_callback.load(std::memory_order_acquire);
+  if (!pass.isLive(gen) || cb == nullptr) {
+    std::free(block);
+    return;
+  }
+  cb(channels, wave, waveSamples, fft, fftSamples);
 #endif
 }
