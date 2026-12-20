@@ -161,7 +161,7 @@ The plugin uses a platform abstraction pattern:
 ### Engine Lifecycle and Dart Callbacks
 A hot restart or a destroyed `FlutterEngine` takes the Dart isolate away without asking native code first, while native threads may still hold its callables. Two pieces deal with that:
 
-- **The Dart callback gate** (`src/dart_callback_gate.h`). Every call of a Dart callable is wrapped in an `InvocationPass` (a shared lock, plus a check that the registration's generation is still the live one). Publishing or retiring the callables takes a `Registration` (the exclusive lock). A registration is owned by an engine id; retiring is refused to an engine that does not own it. The gate compiles away on the web.
+- **The Dart callback gate** (`src/dart_callback_gate.h`). Every call of a Dart callable is wrapped in an `InvocationPass` (a shared lock, plus a check that the registration's generation is still the live one). Publishing or retiring the callables takes a `Registration` (the exclusive lock). A registration is owned by an engine id; retiring is refused to an engine that does not own it. The retire functions stop the visualization only after they have released the `Registration`: stopping joins the Analyzer worker, which takes the gate shared before every packet. The gate compiles away on the web.
 - **The lifecycle entry points** (`src/engine_lifecycle.h`), reached from Dart over FFI, from `FlutterRecorderPlugin.java` over JNI, and from `FlutterRecorderPlugin.mm`:
   - `flutter_recorder_prepareEngineInit` / `...ForRequest` — record which engine owns the recorder. On iOS/macOS Dart asks the plugin class to do it over the `flutter_recorder/engine_lifecycle` method channel (`darwin_engine_lifecycle.dart`), quoting the shutdown epoch it read, so that a request overtaken by a shutdown is refused.
   - `flutter_recorder_clearDartCallbackRegistrationsForEngine` — retire the callables of an engine (Android `onPreEngineRestart`; the Darwin handshake; macOS `applicationWillTerminate`). `Recorder.init()` calls the all-engines form when it finds the device already initialized, which is what a hot restart looks like from Dart.
@@ -192,14 +192,14 @@ A hot restart or a destroyed `FlutterEngine` takes the Dart isolate away without
 | The Speex state, the FIFOs and the parameters of the echo canceller | `EchoCancellation::mMutex` | Audio thread in `processDuplex`; `feedPlaybackData`; the parameter setters and getters. |
 | AutoGain parameters and metrics, `energy_db`, `is_silent`, `Capture::mInited`, `Capture::isLoopbackEnabled` | atomics | — |
 | Analyzer ring buffer (`m_ringBuffer`, `m_writeIndex`, `m_readIndex`) | Single writer (audio thread), single reader (worker), atomic indices | — |
-| Analyzer run state and its buffers | `m_running` / `m_shouldStop` / `m_inFlightAudioCallbacks`: disabling clears the flag, joins the worker, waits for an audio callback in flight, then frees the buffers. On the web a run serial (`isRun`, `tryBeginDispatch`, `finishDispatch`) guards the delivery. | Control thread |
+| Analyzer run state and its buffers | `Analyzer::m_controlMutex`, held for the whole of `setVisualizationEnabled()`. Inside it, `m_running` / `m_shouldStop` / `m_inFlightAudioCallbacks`: disabling clears the flag, joins the worker, waits for an audio callback in flight (`m_running` and the counter are sequentially consistent: each side writes one and reads the other), then frees the buffers. On the web a run serial (`isRun`, `tryBeginDispatch`, `finishDispatch`) guards the delivery. | Every thread that starts or stops the visualization: the Dart thread, the retire functions (platform thread, finalizer), the teardown thread. Never the audio thread or the worker. |
 | The Dart callables (`dart*Callback`, `Analyzer::m_callback`) and their generation | The gate of `src/dart_callback_gate.h`: shared for a call, exclusive to publish or retire | Audio thread and Analyzer worker (shared); the setters and the retire functions (exclusive). |
 | `nativeInitOwnerEngineId`, `engineInitGeneration`, `engineShutdownEpoch` | `engine_lifecycle_mutex` (`src/flutter_recorder.cpp`) | The lifecycle entry points. |
 | `capturedBuffer` | `capturedBufferMutex` | Audio thread. |
 
 `FastMutex` (`src/fast_mutex.h`) is `std::recursive_mutex` on native platforms. In the multi-threaded web build it is a recursive spin lock keyed on the thread's TLS base, because the AudioWorklet thread cannot wait on a futex.
 
-Lock order, as the code takes them: the audio thread holds `Filters::mutex` and then takes `EchoCancellation::mMutex`; it holds `streamMutex` or `recordMutex` and then takes the gate shared (to call the stream or silence callable). The gate is taken exclusively only by threads that hold none of the capture locks.
+Lock order, as the code takes them: the audio thread holds `Filters::mutex` and then takes `EchoCancellation::mMutex`; it holds `streamMutex` or `recordMutex` and then takes the gate shared (to call the stream or silence callable). The gate is taken exclusively only by threads that hold none of the capture locks, and is never held while the Analyzer worker is joined (`Analyzer::m_controlMutex` is taken without the gate).
 
 **Rules for the audio callback**
 
@@ -340,6 +340,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `audio_data_container_test.dart` — the conversions of `AudioDataContainer` between PCM formats.
   - `audio_visualization_test.dart` — `VisualizationKind`, `VisualizationChannel` and `AudioVisualizationData`.
   - `autogain_metadata_test.dart` — `AutoGainEnum` indices, writable/metric separation, and filter parameter count.
+  - `callback_retire_test.dart` — builds and runs `test/cpp/callback_retire_test.cpp` (macOS and Linux) in a plain and a ThreadSanitizer build.
   - `capture_input_format_test.dart` — reads `src/capture.cpp` for the sample width of the callback; builds and runs `test/cpp/capture_waveform_buffer_test.cpp` (not on Windows).
   - `capture_threading_test.dart` — reads `src/capture.cpp` (and `filters.cpp`, `capture.h`) for the locks of the threading model: which lock the audio callback and each control call take, and in which order the writers are closed. It runs no thread.
   - `darwin_engine_lifecycle_test.dart` — the iOS/macOS engine handshake of `darwin_engine_lifecycle.dart`, against a mocked method channel.
@@ -353,15 +354,17 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `system_xiph_test.dart` — on Linux and macOS, runs the build hook with `<os>_use_system_xiph`; skipped unless `pkg-config` finds `ogg`, `opus` and `speexdsp`.
   - `web_build_test.dart` — the two glue files checked into `web/` have what the Dart code reads, and the options `web/compile_wasm.sh` must keep (no `EXPORT_ALL`, `emmalloc` for the multi-threaded build, `ASYNCIFY` only there).
   - `windows_native_loading_test.dart` — on Windows, the library and its bundled DLLs load.
+- **Test helpers** (`test/helpers/`): `native_harness.dart` builds a harness of `test/cpp/` with every plugin source of `src/` and miniaudio's null backend alone, in a plain, AddressSanitizer + UBSan, ThreadSanitizer, release or Android-flags build, and runs it with a time limit. macOS links the Xiph libraries of `macos/libs`; Linux the system ones through `pkg-config` (or `linux/libs` on x86-64). Not on Windows. Such harnesses include `test/cpp/plugin_harness.h` (the C API, the audio callback, a watchdog that turns a hang into an exit code).
 - **C++ harnesses** (`test/cpp/`), standalone programs with no audio device; the header comment of each has the command to build it by hand:
   - `analyzer_test.cpp` — the FFT level, smoothing (attack and decay) and decibel range of the Analyzer, fed with frames; its worker thread is real. Run by `test/analyzer_test.dart`.
   - `autogain_test.cpp` — the AutoGain filter. No Dart test runs it: compile it with the AutoGain filter sources and miniaudio headers, then run the resulting binary.
+  - `callback_retire_test.cpp` — retires the Dart callbacks (per engine, all engines, the finalizer, and with another thread starting and stopping the visualization) while the Analyzer worker runs; a hang fails it. Run by `test/callback_retire_test.dart`.
   - `capture_waveform_buffer_test.cpp` — non-float input is not read as float waveform data. Run by `test/capture_input_format_test.dart`.
   - `circular_buffer_test.cpp` — `CircularBuffer`: order, overflow, whole frames, a model check. Run by `test/recording_test.dart`.
   - `echo_cancellation_test.cpp` — the parameters of the Echo Cancellation filter (NaN and infinite values ignored, finite ones clamped) and the values `Filters` keeps for it. Links the SpeexDSP of `macos/libs`. Run by `test/echo_cancellation_test.dart`.
   - `recording_test.cpp` — plays the audio thread: calls `data_callback()` with a known signal and reads the WAV and Ogg Opus files back (silence, pre-roll, pause, restart). Links `src/capture.cpp` and the writers with only miniaudio's null backend. Run by `test/recording_test.dart`.
 
-Sanitizers: the harnesses that use one use `-fsanitize=address,undefined`. None is built with ThreadSanitizer, and no test runs the audio callback on one thread against the API on another.
+Sanitizers: AddressSanitizer + UBSan (`-fsanitize=address,undefined`) and ThreadSanitizer are separate builds. ThreadSanitizer builds: `callback_retire_test.cpp`.
 
 ### Manual Testing Checklist
 1. Device enumeration (`listCaptureDevices`)

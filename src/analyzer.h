@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -33,6 +34,11 @@ class Analyzer {
   Analyzer &operator=(const Analyzer &) = delete;
 
   /// Start or stop visualization.
+  ///
+  /// Safe to call from several threads: the Dart thread, the platform thread
+  /// and the finalizer (through the callback retirement), and the teardown
+  /// thread all stop it. Never from the audio thread or the worker: stopping
+  /// waits for both.
   ///
   /// [enabled] whether visualization is enabled.
   /// [windowSize] power of two from 128 to 8192 (default 256).
@@ -110,7 +116,16 @@ class Analyzer {
   void computeFftMagnitudes(int channelIdx, int pingPong);
   void dispatchToDart(int pingPong);
   void cleanupBuffers();
+  void disableLocked();
 
+  // Held for the whole of setVisualizationEnabled(), so that two threads
+  // cannot start or stop the worker, or free the buffers, at the same time.
+  // Never taken by the audio thread or the worker.
+  std::mutex m_controlMutex;
+
+  // m_running and m_inFlightAudioCallbacks are the handshake between
+  // onAudioData() and disableLocked(): each thread writes one and then reads
+  // the other, which needs sequentially consistent operations on both.
   std::atomic<bool> m_running{false};
   std::atomic<bool> m_shouldStop{false};
   // Web: see tryBeginDispatch().

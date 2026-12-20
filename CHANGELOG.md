@@ -1,4 +1,5 @@
 ## Unreleased
+- fix: the app could freeze at a hot restart, or when its engine was destroyed, while the audio visualization was on (an ANR on Android).
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 
 ## 2.1.1 (20 Dec 2026)

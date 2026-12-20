@@ -81,23 +81,9 @@ CaptureErrors Analyzer::setVisualizationEnabled(
     VisualizationKind kind,
     int channel,
     int captureChannels) {
+  std::lock_guard<std::mutex> lock(m_controlMutex);
   if (!enabled) {
-    if (!m_running.load(std::memory_order_acquire)) {
-      return captureNoError;
-    }
-    m_running.store(false, std::memory_order_release);
-    m_shouldStop.store(true, std::memory_order_release);
-    m_dispatchInFlight.store(false, std::memory_order_release);
-
-    if (m_workerThread.joinable()) {
-      m_workerThread.join();
-    }
-
-    while (m_inFlightAudioCallbacks.load(std::memory_order_acquire) > 0) {
-      std::this_thread::yield();
-    }
-
-    cleanupBuffers();
+    disableLocked();
     return captureNoError;
   }
 
@@ -112,9 +98,7 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   }
 
   // Stop previous instance if running
-  if (m_running.load(std::memory_order_acquire)) {
-    setVisualizationEnabled(false);
-  }
+  disableLocked();
 
   m_windowSize = windowSize;
   m_kind = kind;
@@ -234,6 +218,27 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   return captureNoError;
 }
 
+void Analyzer::disableLocked() {
+  if (!m_running.load(std::memory_order_seq_cst)) {
+    return;
+  }
+  m_running.store(false, std::memory_order_seq_cst);
+  m_shouldStop.store(true, std::memory_order_release);
+  m_dispatchInFlight.store(false, std::memory_order_release);
+
+  if (m_workerThread.joinable()) {
+    m_workerThread.join();
+  }
+
+  // An audio callback that saw m_running true has counted itself in before
+  // reading it again: wait for it to leave before the buffers go.
+  while (m_inFlightAudioCallbacks.load(std::memory_order_seq_cst) > 0) {
+    std::this_thread::yield();
+  }
+
+  cleanupBuffers();
+}
+
 void Analyzer::cleanupBuffers() {
   if (m_pffftSetup != nullptr) {
     pffft_destroy_setup(m_pffftSetup);
@@ -286,8 +291,8 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
     return;
   }
 
-  m_inFlightAudioCallbacks.fetch_add(1, std::memory_order_acquire);
-  if (!m_running.load(std::memory_order_acquire)) {
+  m_inFlightAudioCallbacks.fetch_add(1, std::memory_order_seq_cst);
+  if (!m_running.load(std::memory_order_seq_cst)) {
     m_inFlightAudioCallbacks.fetch_sub(1, std::memory_order_release);
     return;
   }

@@ -49,6 +49,15 @@ namespace {
     dartDeviceNotificationCallback = nullptr;
     nativeDeviceNotificationCallback = nullptr;
   }
+
+  /// Stops the visualization once its callable has been retired. Call it
+  /// after the Registration has been released: stopping joins the Analyzer
+  /// worker, and the worker takes the gate shared before every packet, so
+  /// joining it with the gate held waits forever.
+  void stopVisualizationAfterRetire() {
+    Analyzer::instance().setDataCallback(nullptr);
+    Analyzer::instance().setVisualizationEnabled(false);
+  }
 }
 
 //////////////////////////////////////////////////////////////
@@ -300,24 +309,24 @@ FFI_PLUGIN_EXPORT bool flutter_recorder_clearDartCallbackRegistrationsForEngine(
     if (engine_id == dart_callbacks::kNoEngineId)
         return false;
 
-    dart_callbacks::Registration registration;
-    if (!registration.retire(engine_id))
-        return false;
-
-    clearDartCallbackPointersLocked();
-    Analyzer::instance().setDataCallback(nullptr);
-    Analyzer::instance().setVisualizationEnabled(false);
+    {
+        dart_callbacks::Registration registration;
+        if (!registration.retire(engine_id))
+            return false;
+        clearDartCallbackPointersLocked();
+    }
+    stopVisualizationAfterRetire();
     return true;
 }
 
 FFI_PLUGIN_EXPORT void flutter_recorder_clearDartCallbackRegistrations(void)
 {
-    dart_callbacks::Registration registration;
-    registration.retireAll();
-
-    clearDartCallbackPointersLocked();
-    Analyzer::instance().setDataCallback(nullptr);
-    Analyzer::instance().setVisualizationEnabled(false);
+    {
+        dart_callbacks::Registration registration;
+        registration.retireAll();
+        clearDartCallbackPointersLocked();
+    }
+    stopVisualizationAfterRetire();
 }
 
 FFI_PLUGIN_EXPORT bool flutter_recorder_requestEngineTeardownForEngine(int64_t engine_id)
@@ -342,20 +351,20 @@ FFI_PLUGIN_EXPORT bool flutter_recorder_requestEngineTeardownForEngine(int64_t e
 FFI_PLUGIN_EXPORT void flutter_recorder_retireDartCallbacksFinalizer(void *token)
 {
     const int64_t engine_id = reinterpret_cast<intptr_t>(token);
-    dart_callbacks::Registration registration;
-    if (engine_id != dart_callbacks::kNoEngineId)
     {
-        if (!registration.retire(engine_id))
-            return;
+        dart_callbacks::Registration registration;
+        if (engine_id != dart_callbacks::kNoEngineId)
+        {
+            if (!registration.retire(engine_id))
+                return;
+        }
+        else
+        {
+            registration.retireAll();
+        }
+        clearDartCallbackPointersLocked();
     }
-    else
-    {
-        registration.retireAll();
-    }
-
-    clearDartCallbackPointersLocked();
-    Analyzer::instance().setDataCallback(nullptr);
-    Analyzer::instance().setVisualizationEnabled(false);
+    stopVisualizationAfterRetire();
 }
 
 FFI_PLUGIN_EXPORT void flutter_recorder_nativeFree(void *pointer)
