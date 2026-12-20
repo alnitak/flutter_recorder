@@ -1404,12 +1404,12 @@ function checkIncomingModuleAPI() {
 }
 
 var ASM_CONSTS = {
-  87392: ($0, $1, $2, $3, $4) => {
+  86824: ($0, $1, $2, $3, $4) => {
     if (typeof _wasmRecorderVisualizationCallback === "function") {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   },
-  87518: ($0, $1, $2, $3, $4, $5) => {
+  86950: ($0, $1, $2, $3, $4, $5) => {
     const mimeType = UTF8ToString($3);
     const blob = new Blob([ new Uint8Array(HEAPU8.subarray($0, $0 + $1)) ], {
       type: mimeType
@@ -1441,7 +1441,7 @@ var ASM_CONSTS = {
       download();
     });
   },
-  88347: () => {
+  87779: () => {
     if (!RecorderModule.wasmWorker) {
       var workerUri = "assets/packages/flutter_recorder/web/worker.dart.js";
       RecorderModule.wasmWorker = new Worker(workerUri);
@@ -1450,7 +1450,7 @@ var ASM_CONSTS = {
       console.log("EM_ASM web worker already created!");
     }
   },
-  88661: ($0, $1, $2) => {
+  88093: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1461,7 +1461,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  88847: ($0, $1, $2) => {
+  88279: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       const audioDataArray = new Uint8Array(RecorderModule.HEAPU8.subarray($1, $1 + $2));
       RecorderModule.wasmWorker.postMessage({
@@ -1472,7 +1472,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89110: ($0, $1) => {
+  88542: ($0, $1) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1482,7 +1482,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89277: ($0, $1, $2, $3, $4) => {
+  88709: ($0, $1, $2, $3, $4) => {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
@@ -1554,7 +1554,7 @@ var ASM_CONSTS = {
     window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
-  91455: () => {
+  90887: () => {
     if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
       window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
         document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
@@ -1565,8 +1565,8 @@ var ASM_CONSTS = {
       }
     }
   },
-  91759: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
-  91863: () => {
+  91191: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
+  91295: () => {
     try {
       var temp = new (window.AudioContext || window.webkitAudioContext);
       var sampleRate = temp.sampleRate;
@@ -1576,7 +1576,7 @@ var ASM_CONSTS = {
       return 0;
     }
   },
-  92034: ($0, $1, $2, $3, $4, $5) => {
+  91466: ($0, $1, $2, $3, $4, $5) => {
     var deviceType = $0;
     var channels = $1;
     var sampleRate = $2;
@@ -1647,8 +1647,8 @@ var ASM_CONSTS = {
     device.pDevice = pDevice;
     return window.flutter_recorder_miniaudio.track_device(device);
   },
-  94911: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
-  94984: $0 => {
+  94343: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
+  94416: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.scriptNode !== undefined) {
       device.scriptNode.onaudioprocess = function(e) {};
@@ -1663,15 +1663,15 @@ var ASM_CONSTS = {
     device.webaudio = undefined;
     device.pDevice = undefined;
   },
-  95384: $0 => {
+  94816: $0 => {
     window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
-  95434: $0 => {
+  94866: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
     device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
-  95573: $0 => {
+  95005: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
     device.state = window.flutter_recorder_miniaudio.device_state.stopped;

@@ -3338,12 +3338,12 @@ function checkIncomingModuleAPI() {
 }
 
 var ASM_CONSTS = {
-  90988: ($0, $1, $2, $3, $4) => {
+  90436: ($0, $1, $2, $3, $4) => {
     if (typeof _wasmRecorderVisualizationCallback === "function") {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   },
-  91114: ($0, $1, $2, $3, $4, $5) => {
+  90562: ($0, $1, $2, $3, $4, $5) => {
     const mimeType = UTF8ToString($3);
     const blob = new Blob([ new Uint8Array((growMemViews(), HEAPU8).subarray($0, $0 + $1)) ], {
       type: mimeType
@@ -3375,7 +3375,7 @@ var ASM_CONSTS = {
       download();
     });
   },
-  91943: () => {
+  91391: () => {
     if (!RecorderModule.wasmWorker) {
       var workerUri = "assets/packages/flutter_recorder/web/worker.dart.js";
       RecorderModule.wasmWorker = new Worker(workerUri);
@@ -3384,7 +3384,7 @@ var ASM_CONSTS = {
       console.log("EM_ASM web worker already created!");
     }
   },
-  92257: ($0, $1, $2) => {
+  91705: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -3395,7 +3395,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  92443: ($0, $1, $2) => {
+  91891: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       const audioDataArray = new Uint8Array(RecorderModule.HEAPU8.subarray($1, $1 + $2));
       RecorderModule.wasmWorker.postMessage({
@@ -3406,7 +3406,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  92706: ($0, $1) => {
+  92154: ($0, $1) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -3416,7 +3416,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  92873: ($0, $1, $2, $3, $4) => {
+  92321: ($0, $1, $2, $3, $4) => {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
@@ -3488,7 +3488,7 @@ var ASM_CONSTS = {
     window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
-  95051: () => {
+  94499: () => {
     if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
       window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
         document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
@@ -3499,8 +3499,8 @@ var ASM_CONSTS = {
       }
     }
   },
-  95355: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
-  95459: () => {
+  94803: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
+  94907: () => {
     try {
       var temp = new (window.AudioContext || window.webkitAudioContext);
       var sampleRate = temp.sampleRate;
@@ -3510,12 +3510,12 @@ var ASM_CONSTS = {
       return 0;
     }
   },
-  95630: ($0, $1) => window.flutter_recorder_miniaudio.track_device({
+  95078: ($0, $1) => window.flutter_recorder_miniaudio.track_device({
     webaudio: emscriptenGetAudioObject($0),
     state: 1,
     pDevice: $1
   }),
-  95739: ($0, $1) => {
+  95187: ($0, $1) => {
     var getUserMediaResult = 0;
     var audioWorklet = emscriptenGetAudioObject($0);
     var audioContext = emscriptenGetAudioObject($1);
@@ -3533,14 +3533,14 @@ var ASM_CONSTS = {
     });
     return getUserMediaResult;
   },
-  96301: ($0, $1) => {
+  95749: ($0, $1) => {
     var audioWorklet = emscriptenGetAudioObject($0);
     var audioContext = emscriptenGetAudioObject($1);
     audioWorklet.connect(audioContext.destination);
     return 0;
   },
-  96461: $0 => emscriptenGetAudioObject($0).sampleRate,
-  96513: $0 => {
+  95909: $0 => emscriptenGetAudioObject($0).sampleRate,
+  95961: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.streamNode !== undefined) {
       device.streamNode.disconnect();
@@ -3548,15 +3548,15 @@ var ASM_CONSTS = {
     }
     device.pDevice = undefined;
   },
-  96704: $0 => {
+  96152: $0 => {
     window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
-  96754: $0 => {
+  96202: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
     device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
-  96893: $0 => {
+  96341: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
     device.state = window.flutter_recorder_miniaudio.device_state.stopped;
@@ -3722,11 +3722,11 @@ var _emscripten_stack_get_current = makeInvalidEarlyAccess("_emscripten_stack_ge
 
 var __emscripten_wasm_worker_initialize = makeInvalidEarlyAccess("__emscripten_wasm_worker_initialize");
 
-var dynCall_vi = makeInvalidEarlyAccess("dynCall_vi");
-
 var dynCall_viiiiiii = makeInvalidEarlyAccess("dynCall_viiiiiii");
 
 var dynCall_ii = makeInvalidEarlyAccess("dynCall_ii");
+
+var dynCall_vi = makeInvalidEarlyAccess("dynCall_vi");
 
 var dynCall_fii = makeInvalidEarlyAccess("dynCall_fii");
 
@@ -3858,9 +3858,9 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["_emscripten_stack_alloc"] != "undefined", "missing Wasm export: _emscripten_stack_alloc");
   assert(typeof wasmExports["emscripten_stack_get_current"] != "undefined", "missing Wasm export: emscripten_stack_get_current");
   assert(typeof wasmExports["_emscripten_wasm_worker_initialize"] != "undefined", "missing Wasm export: _emscripten_wasm_worker_initialize");
-  assert(typeof wasmExports["dynCall_vi"] != "undefined", "missing Wasm export: dynCall_vi");
   assert(typeof wasmExports["dynCall_viiiiiii"] != "undefined", "missing Wasm export: dynCall_viiiiiii");
   assert(typeof wasmExports["dynCall_ii"] != "undefined", "missing Wasm export: dynCall_ii");
+  assert(typeof wasmExports["dynCall_vi"] != "undefined", "missing Wasm export: dynCall_vi");
   assert(typeof wasmExports["dynCall_fii"] != "undefined", "missing Wasm export: dynCall_fii");
   assert(typeof wasmExports["dynCall_viii"] != "undefined", "missing Wasm export: dynCall_viii");
   assert(typeof wasmExports["dynCall_viif"] != "undefined", "missing Wasm export: dynCall_viif");
@@ -3964,9 +3964,9 @@ function assignWasmExports(wasmExports) {
   __emscripten_stack_alloc = wasmExports["_emscripten_stack_alloc"];
   _emscripten_stack_get_current = wasmExports["emscripten_stack_get_current"];
   __emscripten_wasm_worker_initialize = createExportWrapper("_emscripten_wasm_worker_initialize", wasmExports["_emscripten_wasm_worker_initialize"], 3);
-  dynCall_vi = dynCalls["vi"] = createExportWrapper("dynCall_vi", wasmExports["dynCall_vi"], 2);
   dynCall_viiiiiii = dynCalls["viiiiiii"] = createExportWrapper("dynCall_viiiiiii", wasmExports["dynCall_viiiiiii"], 8);
   dynCall_ii = dynCalls["ii"] = createExportWrapper("dynCall_ii", wasmExports["dynCall_ii"], 2);
+  dynCall_vi = dynCalls["vi"] = createExportWrapper("dynCall_vi", wasmExports["dynCall_vi"], 2);
   dynCall_fii = dynCalls["fii"] = createExportWrapper("dynCall_fii", wasmExports["dynCall_fii"], 3);
   dynCall_viii = dynCalls["viii"] = createExportWrapper("dynCall_viii", wasmExports["dynCall_viii"], 4);
   dynCall_viif = dynCalls["viif"] = createExportWrapper("dynCall_viif", wasmExports["dynCall_viif"], 4);
