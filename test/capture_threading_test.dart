@@ -1,6 +1,11 @@
+@Timeout(Duration(minutes: 10))
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+
+import 'helpers/native_harness.dart';
 
 /// The text of `src/capture.cpp` from [start] up to the `}` that closes the
 /// function, the first one at the start of a line.
@@ -244,4 +249,49 @@ void main() {
       expect(init.indexOf('ma_device_init('), greaterThan(built));
     });
   });
+
+  // The same, run: test/cpp/api_race_test.cpp calls the real audio callback
+  // on one thread and the C API on another. ThreadSanitizer reports any
+  // state the two touch without a lock; AddressSanitizer reports a stream
+  // chunk freed with the wrong function, and on Linux one never freed.
+  final unsupported = harnessUnsupportedReason();
+  for (final build in [HarnessBuild.thread, HarnessBuild.address]) {
+    group('api_race_test.cpp, ${build.name} build', () {
+      NativeHarness? harness;
+      late Directory files;
+
+      setUpAll(() async {
+        if (unsupported != null) return;
+        files = Directory.systemTemp.createTempSync('fr_api_race_');
+        harness = await NativeHarness.build(
+          'test/cpp/api_race_test.cpp',
+          build: build,
+        );
+      });
+
+      tearDownAll(() async {
+        await harness?.dispose();
+        if (unsupported == null) files.deleteSync(recursive: true);
+      });
+
+      for (final scenario in ['callbacks', 'stream', 'record', 'filters']) {
+        test('$scenario: no report', () async {
+          if (unsupported != null) {
+            markTestSkipped(unsupported);
+            return;
+          }
+          final result = await harness!.run(
+            [scenario, '3', files.path],
+            environment: {
+              'TSAN_OPTIONS': 'halt_on_error=1',
+              'ASAN_OPTIONS':
+                  'alloc_dealloc_mismatch=1 '
+                  'detect_leaks=${Platform.isLinux ? 1 : 0}',
+            },
+          );
+          expect(result.exitCode, 0, reason: '$result');
+        });
+      }
+    });
+  }
 }

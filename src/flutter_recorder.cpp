@@ -3,6 +3,7 @@
 #include "flutter_recorder.h"
 #include "engine_lifecycle.h"
 #include "dart_callback_gate.h"
+#include "event_callbacks.h"
 #include "capture.h"
 #include "analyzer.h"
 #include "filters/filters.h"
@@ -26,16 +27,19 @@
 Capture capture;
 std::unique_ptr<Filters> mFilters = std::make_unique<Filters>(0);
 
-dartSilenceChangedCallback_t dartSilenceChangedCallback = nullptr;
-dartSilenceChangedCallback_t nativeSilenceChangedCallback = nullptr;
-dartStreamDataCallback_t dartStreamDataCallback = nullptr;
-dartStreamDataCallback_t nativeStreamDataCallback = nullptr;
-dartDeviceNotificationCallback_t dartDeviceNotificationCallback = nullptr;
-dartDeviceNotificationCallback_t nativeDeviceNotificationCallback = nullptr;
-
-uint64_t g_eventCallbackGeneration = dart_callbacks::kNoGeneration;
+std::atomic<dartSilenceChangedCallback_t> nativeSilenceChangedCallback{nullptr};
+std::atomic<dartStreamDataCallback_t> nativeStreamDataCallback{nullptr};
+std::atomic<dartDeviceNotificationCallback_t> nativeDeviceNotificationCallback{nullptr};
 
 namespace {
+  // The Dart callables of the events, and the generation of their
+  // registration: written with the callback gate held exclusively, read by
+  // the trampolines with an InvocationPass.
+  dartSilenceChangedCallback_t dartSilenceChangedCallback = nullptr;
+  dartStreamDataCallback_t dartStreamDataCallback = nullptr;
+  dartDeviceNotificationCallback_t dartDeviceNotificationCallback = nullptr;
+  uint64_t g_eventCallbackGeneration = dart_callbacks::kNoGeneration;
+
   std::mutex engine_lifecycle_mutex;
   int64_t nativeInitOwnerEngineId = dart_callbacks::kNoEngineId;
   uint64_t engineInitGeneration = 0;
@@ -135,7 +139,7 @@ static void postStreamToWorker(int messagePtr, int audioDataPtr, int audioDataLe
             console.error('Worker not found.');
         }
     }, messagePtr, audioDataPtr, audioDataLength);
-    delete[] (unsigned char*)audioDataPtr;
+    free((void*)(uintptr_t)audioDataPtr);
 }
 
 /// Post a stream of audio data with the web worker.
@@ -197,6 +201,8 @@ void silenceChangedCallback(bool isSilent, float energyDb)
         dartSilenceChangedCallback(isSilent, energyDb);
 }
 
+/// Takes the chunk, a block of malloc: Dart frees it once it has copied it,
+/// this function when no Dart callable can take it.
 void streamDataCallback(const unsigned char *samples, const int numSamples)
 {
 #ifdef __EMSCRIPTEN__
@@ -205,6 +211,8 @@ void streamDataCallback(const unsigned char *samples, const int numSamples)
     dart_callbacks::InvocationPass pass;
     if (pass.isLive(g_eventCallbackGeneration) && dartStreamDataCallback != nullptr)
         dartStreamDataCallback(samples, numSamples);
+    else
+        free(const_cast<unsigned char *>(samples));
 #endif
 }
 
@@ -455,8 +463,11 @@ FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
     capture.stop();
     capture.dispose();
 
-    dartSilenceChangedCallback = nullptr;
-    dartStreamDataCallback = nullptr;
+    {
+        dart_callbacks::Registration registration;
+        dartSilenceChangedCallback = nullptr;
+        dartStreamDataCallback = nullptr;
+    }
     Analyzer::instance().setDataCallback(nullptr);
     Analyzer::instance().setVisualizationEnabled(false);
 }

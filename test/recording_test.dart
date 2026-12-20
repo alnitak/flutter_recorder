@@ -193,7 +193,10 @@ void main() {
           ),
         ),
       );
-      expect(capture, isNot(contains('nativeSilenceChangedCallback(&')));
+      expect(
+        _function(capture, 'static void reportSilence('),
+        contains('onSilence(isSilent, energy_db.load());'),
+      );
       expect(
         File(
           'lib/src/bindings/flutter_recorder_bindings_generated.dart',
@@ -226,10 +229,10 @@ void main() {
     // the listener: it is not told that one ended.
     test('only a silence that was reported is reported as ended', () {
       final detect = _function(capture, 'void detectSilence(');
-      expect('nativeSilenceChangedCallback('.allMatches(detect), hasLength(2));
-      expect(detect, contains('nativeSilenceChangedCallback(true,'));
+      expect('reportSilence('.allMatches(detect), hasLength(2));
+      expect(detect, contains('reportSilence(true);'));
       expect(
-        detect.indexOf('nativeSilenceChangedCallback(false,'),
+        detect.indexOf('reportSilence(false);'),
         greaterThan(detect.indexOf('if (wasReported) {')),
       );
     });

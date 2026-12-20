@@ -50,6 +50,7 @@
 #include "miniaudio.h"
 
 #include "capture.h"
+#include "event_callbacks.h"
 #include "opus_ogg_writer.h"
 
 #include <opus/opus.h>
@@ -66,9 +67,9 @@
 #include <vector>
 
 // What src/flutter_recorder.cpp defines for the plugin.
-dartSilenceChangedCallback_t nativeSilenceChangedCallback = nullptr;
-dartStreamDataCallback_t nativeStreamDataCallback = nullptr;
-void (*nativeDeviceNotificationCallback)(int) = nullptr;
+std::atomic<dartSilenceChangedCallback_t> nativeSilenceChangedCallback{nullptr};
+std::atomic<dartStreamDataCallback_t> nativeStreamDataCallback{nullptr};
+std::atomic<dartDeviceNotificationCallback_t> nativeDeviceNotificationCallback{nullptr};
 #ifdef __APPLE__
 extern "C" int setIosAudioSessionPreset(int) { return 0; }
 #endif

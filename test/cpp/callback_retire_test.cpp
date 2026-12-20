@@ -30,8 +30,10 @@ constexpr int kChannels = 8;
 
 std::atomic<long> gDelivered{0};
 
-void onVisualization(int, const float **, int, const float **, int) {
+void onVisualization(int, const float **wave, int, const float **, int) {
   gDelivered.fetch_add(1);
+  // The packet is the receiver's, as for recorder_io.dart.
+  flutter_recorder_nativeFree(const_cast<float **>(wave));
 }
 
 CaptureErrors enable() {

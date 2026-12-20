@@ -334,6 +334,16 @@ typedef dartStreamDataCallback_tFunction =
     ffi.Void Function(ffi.Pointer<ffi.UnsignedChar> data, ffi.Int dataLength);
 typedef DartdartStreamDataCallback_tFunction =
     void Function(ffi.Pointer<ffi.UnsignedChar> data, int dataLength);
+
+/// One visualization packet: [channelCount] channels, each with [waveSamples]
+/// samples of the waveform and [fftSamples] FFT bins (0 when the kind leaves
+/// them out; the pointer of such a channel is then null).
+///
+/// Native platforms: the two pointer arrays and the samples are one block,
+/// allocated with malloc and starting at [waveDataPerChannel]. The receiver
+/// owns it, and frees it with flutter_recorder_nativeFree(waveDataPerChannel)
+/// once it has read it. The web delivers packets through
+/// _wasmRecorderVisualizationCallback instead, from the analyzer's buffers.
 typedef dartVisualizationCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartVisualizationCallback_tFunction>>;
 typedef dartVisualizationCallback_tFunction =

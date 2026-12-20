@@ -3,6 +3,7 @@
 #include "circular_buffer.h"
 
 #include "analyzer.h"
+#include "event_callbacks.h"
 #include "fast_mutex.h"
 #include <atomic>
 #include <cmath>
@@ -144,6 +145,14 @@ static void writeRecording(Capture *userData, void *frames,
   }
 }
 
+/// Tells the listener that a silence started or ended, with the current
+/// level. The pointer is loaded once: the callbacks can be retired from
+/// another thread between a test and a call.
+static void reportSilence(bool isSilent) {
+  if (auto *onSilence = nativeSilenceChangedCallback.load())
+    onSilence(isSilent, energy_db.load());
+}
+
 /// Called by the audio thread at each callback of [frameCount] frames at
 /// [sampleRate], with [recordMutex] held.
 ///
@@ -169,9 +178,7 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
         if (circularBuffer && circularBuffer.get()->size() > BUFFER_SIZE)
           circularBuffer.get()->pop(circularBuffer.get()->size());
         delayed_silence_started = true;
-        if (nativeSilenceChangedCallback != nullptr) {
-          nativeSilenceChangedCallback(true, energy_db.load());
-        }
+        reportSilence(true);
       }
     }
   } else if (is_silent.load()) {
@@ -194,9 +201,7 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
             data.size() >= channels)
           writeRecording(userData, data.data(), data.size() / channels);
       }
-      if (nativeSilenceChangedCallback != nullptr) {
-        nativeSilenceChangedCallback(false, energy_db.load());
-      }
+      reportSilence(false);
     }
   }
 }
@@ -205,9 +210,8 @@ void Capture::notification_callback(const ma_device_notification *pNotification)
   if (pNotification == nullptr)
     return;
 
-  if (nativeDeviceNotificationCallback != nullptr) {
-    nativeDeviceNotificationCallback((int)pNotification->type);
-  }
+  if (auto *notify = nativeDeviceNotificationCallback.load())
+    notify((int)pNotification->type);
 }
 
 // A "frame" is one sample for each channel. For example, in a stereo stream (2
@@ -278,7 +282,9 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
   // at any time.
   {
     std::lock_guard<FastMutex> lock(streamMutex);
-    if (userData->isStreamingData && nativeStreamDataCallback != nullptr) {
+    // Loaded once: the callbacks can be retired between a test and a call.
+    auto *sendChunk = nativeStreamDataCallback.load();
+    if (userData->isStreamingData && sendChunk != nullptr) {
       if (userData->streamingFormat == streamingFormatOpus) {
         if (userData->streamOpusPipeline) {
           userData->streamOpusPipeline->push(pInput, frameCount);
@@ -298,12 +304,14 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
 
         // If we've reached the target buffer size, send the data
         if (streamBuffer->size() >= targetBufferSize) {
-          // Create a copy of the data to send
-          auto *dataCopy = new unsigned char[targetBufferSize];
-          memcpy(dataCopy, streamBuffer->data(), targetBufferSize);
-
-          // Send copy to Dart - it will be responsible for freeing the memory
-          nativeStreamDataCallback(dataCopy, targetBufferSize);
+          // A copy for Dart, which frees it with flutter_recorder_nativeFree
+          // (the trampoline frees it if it cannot hand it over).
+          auto *dataCopy =
+              static_cast<unsigned char *>(std::malloc(targetBufferSize));
+          if (dataCopy != nullptr) {
+            memcpy(dataCopy, streamBuffer->data(), targetBufferSize);
+            sendChunk(dataCopy, targetBufferSize);
+          }
 
           // Remove sent data and keep remaining data
           if (streamBuffer->size() > targetBufferSize) {
@@ -660,15 +668,20 @@ void Capture::startStreamingData(StreamingFormat streamingFormat) {
     }
     streamOpusPipeline->onPacket = [](const unsigned char *packet,
                                       int packetSize) {
-      if (nativeStreamDataCallback == nullptr)
+      // Loaded once: the callbacks can be retired between a test and a call.
+      auto *sendChunk = nativeStreamDataCallback.load();
+      if (sendChunk == nullptr)
         return;
-      auto *data = new unsigned char[packetSize + 4];
+      // Freed by Dart with flutter_recorder_nativeFree, or by the trampoline.
+      auto *data = static_cast<unsigned char *>(std::malloc(packetSize + 4));
+      if (data == nullptr)
+        return;
       data[0] = static_cast<unsigned char>(packetSize & 0xFF);
       data[1] = static_cast<unsigned char>((packetSize >> 8) & 0xFF);
       data[2] = static_cast<unsigned char>((packetSize >> 16) & 0xFF);
       data[3] = static_cast<unsigned char>((packetSize >> 24) & 0xFF);
       std::memcpy(data + 4, packet, packetSize);
-      nativeStreamDataCallback(data, packetSize + 4);
+      sendChunk(data, packetSize + 4);
     };
   }
   streamBuffer = std::make_unique<std::vector<unsigned char>>();

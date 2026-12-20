@@ -49,21 +49,4 @@ typedef void (*dartSilenceChangedCallback_t)(bool isSilent, float energyDb);
 
 typedef void (*dartStreamDataCallback_t)(const unsigned char * data, const int dataLength);
 
-// To be used by `NativeCallable` since it will be called inside the audio thread,
-// these functions must return void.
-extern void (*dartSilenceChangedCallback)(bool isSilent, float energyDb);
-
-// Native functions can be called from any thread. It will eventually call `dartSilenceChangedCallback`.
-extern void (*nativeSilenceChangedCallback)(bool isSilent, float energyDb);
-
-extern void (*dartStreamDataCallback)(const unsigned char * data, const int dataLength);
-
-extern void (*nativeStreamDataCallback)(const unsigned char * data, const int dataLength);
-
-extern void (*dartDeviceNotificationCallback)(int);
-
-extern void (*nativeDeviceNotificationCallback)(int);
-
-extern uint64_t g_eventCallbackGeneration;
-
 #endif // COMMON_H

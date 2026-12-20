@@ -155,6 +155,7 @@ class NativeHarness {
     List<String> defines = const [],
   }) async {
     final xiph = _xiph()!;
+    final (cc, cxx) = _compilers(build);
     final directory = await Directory.systemTemp.createTemp(
       'flutter_recorder_harness_',
     );
@@ -172,7 +173,7 @@ class NativeHarness {
     ];
     final jobs = <(String, List<String>)>[
       (
-        'cc',
+        cc,
         [
           '-std=gnu99',
           '-O2',
@@ -185,11 +186,11 @@ class NativeHarness {
         ],
       ),
       for (final source in [...pluginSources, harness])
-        ('c++', [...flags, '-c', source, '-o', '$temp/${_objectName(source)}']),
+        (cxx, [...flags, '-c', source, '-o', '$temp/${_objectName(source)}']),
     ];
     try {
       await _runAll(jobs);
-      final linked = await Process.run('c++', [
+      final linked = await Process.run(cxx, [
         '-pthread',
         ...build.linkFlags,
         '$temp/pffft.o',
@@ -208,6 +209,21 @@ class NativeHarness {
       rethrow;
     }
     return NativeHarness._('$temp/harness', directory);
+  }
+
+  /// The C and C++ compilers for [build]: `cc` and `c++`, except for the
+  /// ThreadSanitizer build on Linux, which takes clang when it is installed.
+  /// GCC's libtsan enters setjmp through a branch that a glibc built for
+  /// Branch Target Identification refuses: on such a CPU (Fedora on Apple
+  /// silicon) any setjmp ends the process with SIGILL.
+  static (String, String) _compilers(HarnessBuild build) {
+    if (Platform.isLinux &&
+        build == HarnessBuild.thread &&
+        _hasTool('clang') &&
+        _hasTool('clang++')) {
+      return ('clang', 'clang++');
+    }
+    return ('cc', 'c++');
   }
 
   static String _objectName(String source) =>
