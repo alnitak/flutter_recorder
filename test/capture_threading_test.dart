@@ -274,7 +274,13 @@ void main() {
         if (unsupported == null) files.deleteSync(recursive: true);
       });
 
-      for (final scenario in ['callbacks', 'stream', 'record', 'filters']) {
+      for (final scenario in [
+        'callbacks',
+        'stream',
+        'record',
+        'filters',
+        'viz',
+      ]) {
         test('$scenario: no report', () async {
           if (unsupported != null) {
             markTestSkipped(unsupported);

@@ -117,7 +117,7 @@ class Analyzer {
 
  private:
   void workerThreadFunc();
-  void processWindow(size_t readIdx, int nextPingPong);
+  bool processWindow(size_t readIdx, int nextPingPong);
   void computeFftMagnitudes(int channelIdx, int pingPong);
   void dispatchToDart(int pingPong);
   void cleanupBuffers();
@@ -159,9 +159,16 @@ class Analyzer {
   ma_channel_converter m_channelConverter;
   std::vector<float> m_scratchConverted;
 
-  // SPSC Lock-free Ring Buffer per channel
-  std::vector<float> m_ringBuffer[kMaxChannels];
+  // Lock-free ring buffer per channel: one writer (the audio thread), one
+  // reader (the worker on native platforms). The writer does not wait for
+  // the reader, so it can come round to a window while the worker copies
+  // it. The samples are relaxed atomics, which makes that no data race, and
+  // the reader tells a window that was written over by m_writeLimit, as in
+  // a seqlock: the writer publishes the end of a block there before it
+  // writes the block, then the block in m_writeIndex once written.
+  std::unique_ptr<std::atomic<float>[]> m_ringBuffer[kMaxChannels];
   std::atomic<size_t> m_writeIndex{0};
+  std::atomic<size_t> m_writeLimit{0};
   std::atomic<size_t> m_readIndex{0};
 
   // SIMD Aligned processing buffers (per active channel)

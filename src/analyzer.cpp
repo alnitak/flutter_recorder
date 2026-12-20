@@ -24,9 +24,27 @@ Analyzer &Analyzer::instance() {
   return instance;
 }
 
+namespace {
+
+/// Writes [value] to a sample of the ring. Relaxed: the order is given by
+/// the indices around the block (see Analyzer::m_ringBuffer).
+inline void putSample(std::atomic<float> *ring, size_t index, float value) {
+  ring[index & (Analyzer::kRingBufferSize - 1)].store(value,
+                                                       std::memory_order_relaxed);
+}
+
+void clearRing(std::atomic<float> *ring) {
+  for (size_t i = 0; i < Analyzer::kRingBufferSize; i++) {
+    ring[i].store(0.0f, std::memory_order_relaxed);
+  }
+}
+
+} // namespace
+
 Analyzer::Analyzer() {
   for (int c = 0; c < kMaxChannels; c++) {
-    m_ringBuffer[c].assign(kRingBufferSize, 0.0f);
+    m_ringBuffer[c].reset(new std::atomic<float>[kRingBufferSize]);
+    clearRing(m_ringBuffer[c].get());
   }
 }
 
@@ -162,7 +180,7 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   // Allocate per-channel processing and double-buffered export memory
   const size_t fftBins = static_cast<size_t>(m_windowSize / 2);
   for (int c = 0; c < m_activeChannels; c++) {
-    m_ringBuffer[c].assign(kRingBufferSize, 0.0f);
+    clearRing(m_ringBuffer[c].get());
 
     for (int p = 0; p < 2; p++) {
       m_waveBuffers[c][p] = static_cast<float *>(
@@ -205,6 +223,7 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   m_scratchConverted.reserve(8192);
 
   m_writeIndex.store(0, std::memory_order_relaxed);
+  m_writeLimit.store(0, std::memory_order_relaxed);
   m_readIndex.store(0, std::memory_order_relaxed);
   m_pingPongIndex.store(0, std::memory_order_relaxed);
   m_shouldStop.store(false, std::memory_order_relaxed);
@@ -299,6 +318,10 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
   }
 
   const size_t writeIdx = m_writeIndex.load(std::memory_order_relaxed);
+  // Announce the block before writing it: a reader that finds one of its
+  // samples in a window finds this limit too (the fences pair up).
+  m_writeLimit.store(writeIdx + frames, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
 
   if (m_channelSelection == VISUALIZATION_CHANNEL_MERGED) {
     if (channels > 1 && m_hasChannelConverter) {
@@ -308,28 +331,24 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
       ma_channel_converter_process_pcm_frames(
           &m_channelConverter, m_scratchConverted.data(), data, frames);
       for (unsigned int i = 0; i < frames; i++) {
-        m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
-            m_scratchConverted[i];
+        putSample(m_ringBuffer[0].get(), writeIdx + i, m_scratchConverted[i]);
       }
     } else {
       for (unsigned int i = 0; i < frames; i++) {
-        m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
-            data[i * channels];
+        putSample(m_ringBuffer[0].get(), writeIdx + i, data[i * channels]);
       }
     }
   } else if (m_channelSelection == VISUALIZATION_CHANNEL_ALL) {
     const int count = (channels < m_activeChannels) ? channels : m_activeChannels;
     for (int c = 0; c < count; c++) {
       for (unsigned int i = 0; i < frames; i++) {
-        m_ringBuffer[c][(writeIdx + i) & (kRingBufferSize - 1)] =
-            data[i * channels + c];
+        putSample(m_ringBuffer[c].get(), writeIdx + i, data[i * channels + c]);
       }
     }
   } else if (m_channelSelection >= 0) {
     const int targetCh = (m_channelSelection < channels) ? m_channelSelection : 0;
     for (unsigned int i = 0; i < frames; i++) {
-      m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
-          data[i * channels + targetCh];
+      putSample(m_ringBuffer[0].get(), writeIdx + i, data[i * channels + targetCh]);
     }
   }
 
@@ -371,7 +390,11 @@ void Analyzer::workerThreadFunc() {
     const int pingPong = m_pingPongIndex.load(std::memory_order_relaxed);
     const int nextPingPong = 1 - pingPong;
 
-    processWindow(targetReadIdx, nextPingPong);
+    // The audio thread came round to the window while it was copied: take
+    // the latest window again.
+    if (!processWindow(targetReadIdx, nextPingPong)) {
+      continue;
+    }
 
     m_pingPongIndex.store(nextPingPong, std::memory_order_release);
     m_readIndex.store(writeIdx, std::memory_order_release);
@@ -383,14 +406,28 @@ void Analyzer::workerThreadFunc() {
   }
 }
 
-void Analyzer::processWindow(size_t readIdx, int nextPingPong) {
+/// Copies the window that starts at [readIdx] out of the ring into the
+/// buffers of [nextPingPong], and computes its FFT. Returns false, with the
+/// FFT state untouched, when the audio thread wrote over part of the window
+/// during the copy.
+bool Analyzer::processWindow(size_t readIdx, int nextPingPong) {
   for (int c = 0; c < m_activeChannels; c++) {
-    // Copy time-domain wave samples from ring buffer
+    const std::atomic<float> *ring = m_ringBuffer[c].get();
+    float *wave = m_waveBuffers[c][nextPingPong];
     for (int i = 0; i < m_windowSize; i++) {
-      m_waveBuffers[c][nextPingPong][i] =
-          m_ringBuffer[c][(readIdx + i) & (kRingBufferSize - 1)];
+      wave[i] = ring[(readIdx + i) & (kRingBufferSize - 1)].load(
+          std::memory_order_relaxed);
     }
+  }
+  // A sample of a block written after the copy started brings the limit
+  // published before that block (seqlock). The window is intact while no
+  // block has reached kRingBufferSize past its start.
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (m_writeLimit.load(std::memory_order_relaxed) - readIdx > kRingBufferSize) {
+    return false;
+  }
 
+  for (int c = 0; c < m_activeChannels; c++) {
     // If FFT is enabled, compute real forward transform and magnitudes
     if (m_kind != VISUALIZATION_WAVE && m_pffftSetup != nullptr && m_windowTable != nullptr) {
       for (int i = 0; i < m_windowSize; i++) {
@@ -408,6 +445,7 @@ void Analyzer::processWindow(size_t readIdx, int nextPingPong) {
       computeFftMagnitudes(c, nextPingPong);
     }
   }
+  return true;
 }
 
 /// Computes FFT magnitudes normalized to [0.0, 1.0] conforming to the
