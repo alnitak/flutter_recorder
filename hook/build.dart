@@ -60,6 +60,10 @@ void main(List<String> args) async {
       // if (os == OS.windows) ...['/Od', '/Zi', '/EHsc'] else ...['-O0', '-g'],
       // For production / default:
       if (os == OS.windows) ...['/Ox', '/EHsc'] else '-O3',
+      // PFFFT uses _alloca with MSVC and leaves its declaration to
+      // <malloc.h>. On x64 that comes with the SSE headers; on ARM64 nothing
+      // includes it, and the build stops on pffft.c.
+      if (os == OS.windows) '/FImalloc.h',
       if (os == OS.android) ...[
         '-ffast-math',
         // -ffast-math lets the compiler take every float to be finite, and
