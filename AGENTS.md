@@ -6,12 +6,14 @@
 
 ### Key Features
 - Cross-platform audio recording (Android, iOS, Linux, macOS, Windows, Web)
-- WAV file recording with pause/resume functionality
-- Real-time audio visualization (waveform and FFT data)
-- Silence detection with configurable thresholds
-- Audio data streaming
+- WAV or Ogg Opus file recording with pause/resume functionality
+- Real-time audio visualization (waveform and FFT data, per channel or merged)
+- Silence detection with configurable thresholds, and audio kept from before a sound
+- Audio data streaming, as PCM or as Opus packets
+- Device and microphone lifecycle notifications
+- Hardware/browser input presets (Android, iOS, Web) and native loopback
 - Experimental audio filters (Auto Gain, Echo Cancellation)
-- WebAssembly (WASM) support for web platform
+- WebAssembly (WASM) support for web platform, single-threaded and multi-threaded (AudioWorklet)
 
 ## Technology Stack
 
@@ -20,26 +22,29 @@
 |-----------|------------|
 | Language | Dart (SDK >=3.11.0 <4.0.0, Flutter >=3.41.0) |
 | Native Backend | C++ (C++17) |
-| Audio Library | miniaudio (single-header C library) |
-| FFI Bindings | `dart:ffi` for IO platforms |
+| Audio Library | miniaudio 0.11.25 (single-header C library) |
+| FFT | PFFFT (`src/pffft/`) |
+| Codecs / DSP | Ogg, Opus and SpeexDSP (Xiph), prebuilt per platform |
+| FFI Bindings | `dart:ffi` `@Native` bindings for IO platforms |
 | Web Implementation | WebAssembly via Emscripten |
 | Build System | Dart build hooks (`hook/build.dart`, `package:hooks` + `package:native_toolchain_c`) |
 
 ### Dependencies
 ```yaml
 # Production dependencies
-code_assets: ^2.0.0
+code_assets: ^2.2.0
 ffi: ^2.2.0
 hooks: ^2.2.0
 logging: ^1.3.0
 meta: ^1.15.0
-native_toolchain_c: ^0.19.4
+native_toolchain_c: ^0.19.6
 plugin_platform_interface: ^2.1.8
-web: ^1.1.0
+web: ^1.1.2
 
 # Development dependencies
-ffigen: ^20.1.1
+ffigen: ^23.0.0
 flutter_lints: ^6.0.0
+flutter_test: (Flutter SDK)
 very_good_analysis: ^6.0.0
 ```
 
@@ -51,63 +56,82 @@ flutter_recorder/
 │   ├── flutter_recorder.dart     # Main library export
 │   └── src/
 │       ├── flutter_recorder.dart # Main Recorder singleton class
-│       ├── enums.dart            # Enums (PCMFormat, RecorderChannels, CaptureErrors)
-│       ├── audio_data_container.dart  # Audio data wrapper
+│       ├── enums.dart            # Enums (PCMFormat, RecorderChannels, CaptureErrors,
+│       │                         #   RecordingFormat, StreamingFormat, input presets, ...)
+│       ├── audio_data_container.dart     # Audio data wrapper (stream chunks)
+│       ├── audio_visualization_data.dart # One visualization packet (wave / FFT per channel)
 │       ├── bindings/             # Platform-specific bindings
-│       │   ├── recorder.dart     # Abstract recorder interface
+│       │   ├── recorder.dart     # Abstract recorder interface (RecorderImpl)
 │       │   ├── recorder_io.dart  # FFI implementation for IO platforms
 │       │   ├── recorder_web.dart # WASM implementation for web
 │       │   ├── js_extension.dart # JavaScript interop helpers
+│       │   ├── darwin_engine_lifecycle.dart  # iOS/macOS engine handshake (method channel)
 │       │   └── flutter_recorder_bindings_generated.dart  # Auto-generated FFI bindings
 │       ├── exceptions/           # Custom exceptions
-│       ├── filters/              # Audio filter implementations
-│       └── worker/               # Web worker for WASM
+│       ├── filters/              # Dart side of the audio filters (autogain, echo_cancellation)
+│       └── worker/               # Controller of the Web Worker that relays events on web
 │
 ├── src/                          # C++ native source
-│   ├── flutter_recorder.cpp      # Main C++ implementation
+│   ├── flutter_recorder.cpp      # Exported C API, Dart callback trampolines, engine lifecycle
 │   ├── flutter_recorder.h        # C header for FFI bindings
-│   ├── capture.cpp/h             # Audio capture logic
-│   ├── analyzer.cpp/h            # FFT analysis
-│   ├── common.h                  # Shared definitions
-│   ├── enums.h                   # C++ enums
-│   ├── circular_buffer.h         # Circular buffer implementation
-│   ├── miniaudio.h               # miniaudio library (single header)
-│   ├── wav.h                     # WAV file handling
-│   ├── pffft/                    # PFFFT, the FFT the analyzer uses
+│   ├── engine_lifecycle.h        # C header of the FlutterEngine lifecycle entry points
+│   ├── dart_callback_gate.h      # The gate every call of a Dart callable passes through
+│   ├── capture.cpp/h             # Capture device, audio callback, recording, streaming, silence
+│   ├── capture_waveform_buffer.h # Bounded copy of an f32 callback block
+│   ├── analyzer.cpp/h            # Visualization: ring buffer, FFT worker, dispatch to Dart
+│   ├── opus_encoder_pipeline.cpp/h  # Format conversion, resampling to 48 kHz, Opus encoding
+│   ├── opus_ogg_writer.cpp/h     # Ogg Opus file writer
+│   ├── wav.h                     # WAV file writer (miniaudio encoder)
+│   ├── web_save.h                # Saves a recording from the browser (picker or download)
+│   ├── circular_buffer.h         # Circular buffer (audio kept from before a sound)
+│   ├── fast_mutex.h              # FastMutex: std::recursive_mutex, or a spin lock on web MT
+│   ├── common.h                  # Shared definitions, platform macros
+│   ├── enums.h                   # C enums shared with the bindings
+│   ├── miniaudio.h               # miniaudio library (single header, third party)
+│   ├── miniaudio.cpp             # miniaudio implementation unit
+│   ├── flutter_recorder_miniaudio_objc.mm  # miniaudio as Objective-C++ (Apple), iOS audio session preset
+│   ├── CMakeLists.txt            # Not used by any current build: the hook builds everything
+│   ├── pffft/                    # PFFFT, the FFT the analyzer uses (third party)
 │   └── filters/                  # C++ audio filters
-│       ├── filters.cpp/h
+│       ├── filters.cpp/h         # The list of active filters and their stored parameters
 │       ├── autogain.cpp/h
-│       ├── echo_cancellation.cpp/h
+│       ├── echo_cancellation.cpp/h   # SpeexDSP echo canceller
 │       └── generic_filter.h
 │
+├── hook/build.dart               # Native build (sources, defines, compiler flags, Xiph linking)
+├── tool/ffigen.dart              # Generates the FFI bindings from src/flutter_recorder.h
+├── bin/skills.dart               # `dart run flutter_recorder:skills`: installs the agent skills
+├── skills/                       # Bundled agent skills (one folder with a SKILL.md each)
+├── xiph/                         # Scripts that build Ogg, Opus and SpeexDSP for each platform
+│
 ├── web/                          # Web platform assets
-│   ├── compile_wasm.sh           # WASM compilation script
+│   ├── compile_wasm.sh           # WASM compilation script (both flavors)
 │   ├── compile_worker.sh         # Worker compilation script
+│   ├── compile_init_recorder_module.sh  # Loader compilation script
 │   ├── worker.dart               # Web worker Dart code
-│   ├── init_recorder_module.dart # WASM module initialization
-│   ├── libflutter_recorder_plugin.js    # Generated JS glue
-│   └── libflutter_recorder_plugin.wasm  # Generated WASM binary
+│   ├── init_recorder_module.dart # WASM module loader: picks the flavor at runtime
+│   ├── libflutter_recorder_plugin.js/.wasm     # Generated: single-threaded build
+│   └── libflutter_recorder_plugin_mt.js/.wasm  # Generated: multi-threaded build
+├── build_all_web.sh              # Runs the three web scripts
+│
+├── test/                         # Dart tests
+│   └── cpp/                      # Standalone C++ harnesses, built and run by the Dart tests
 │
 ├── example/                      # Example application
 │   ├── lib/
 │   │   ├── main.dart             # Demo app with UI
+│   │   ├── loopback.dart         # Loopback / echo cancellation demo
 │   │   └── ui/                   # Visualization widgets
-│   ├── android/                  # Android-specific config
-│   ├── ios/                      # iOS-specific config
-│   ├── macos/                    # macOS-specific config
-│   ├── linux/                    # Linux-specific config
-│   └── windows/                  # Windows-specific config
+│   └── android/ ios/ macos/ linux/ windows/ web/   # Platform runners
 │
-├── android/                      # Android plugin config
-├── ios/                          # iOS plugin config
-├── macos/                        # macOS plugin config
-├── linux/                        # Linux plugin config
-├── windows/                      # Windows plugin config
+├── android/                      # Gradle module with FlutterRecorderPlugin.java; prebuilt Xiph .so
+├── ios/                          # Podspec and Swift package with FlutterRecorderPlugin.mm; Xiph XCFrameworks
+├── macos/                        # Podspec and Swift package with FlutterRecorderPlugin.mm; Xiph static libs
+├── linux/                        # Stub CMakeLists.txt; prebuilt Xiph .so (x86_64)
+├── windows/                      # Stub CMakeLists.txt; prebuilt Xiph .dll/.lib
 │
 ├── pubspec.yaml                  # Package manifest
-├── ffigen.yaml                   # FFI bindings generator config
-├── analysis_options.yaml         # Dart linting rules
-└── hook/build.dart               # Native build (sources, defines, compiler flags)
+└── analysis_options.yaml         # Dart linting rules
 ```
 
 ## Architecture
@@ -121,14 +145,72 @@ The plugin uses a platform abstraction pattern:
 4. **Web Implementation** (`lib/src/bindings/recorder_web.dart`): Uses WASM and JS interop
 
 ### Native Layer
-- C++ code compiled as a shared library (`.so`, `.dll`, `.dylib`, `.framework`)
-- FFI bindings auto-generated using `ffigen` from `src/flutter_recorder.h`
-- Native code manages audio capture via miniaudio, FFT analysis, and audio filters
+- `hook/build.dart` compiles every `.cpp` of `src/` and `src/filters/` and `src/pffft/pffft.c` into one shared library, `flutter_recorder_plugin`, bundled as a native code asset. No CMake, Gradle or CocoaPods step compiles C++.
+- FFI bindings are generated by `tool/ffigen.dart` from `src/flutter_recorder.h` as `@Native` externals, looked up in the asset `package:flutter_recorder/src/flutter_recorder.h`.
+- The native state is process-global: one `Capture`, one `Filters` list, one `Analyzer` singleton. There is one recorder per process, whatever the number of isolates or engines.
+- Native code manages audio capture via miniaudio, FFT analysis, the filters, and the WAV and Ogg Opus writers.
+- Dart callbacks are `NativeCallable.listener`s: the native call posts its arguments to the isolate and returns; the Dart function runs later on the isolate. Stream chunks are heap blocks the Dart side frees with `flutter_recorder_nativeFree` (on the web C++ frees them after posting a copy).
+- On Android, iOS and macOS a small plugin class (`FlutterRecorderPlugin`) is registered next to the code asset. It compiles no audio code: it tells the native side about the `FlutterEngine` lifecycle (see below). Linux and Windows have no plugin class.
 
 ### Web Layer
-- C++ code compiled to WebAssembly using Emscripten
-- Web Worker handles audio processing to avoid blocking the main thread
-- JS interop bridges Dart and WASM
+- C++ code compiled to WebAssembly using Emscripten, in two flavors: single-threaded (`libflutter_recorder_plugin`) and multi-threaded (`libflutter_recorder_plugin_mt`: pthreads, AudioWorklet, `SharedArrayBuffer`, `ASYNCIFY`, `emmalloc`).
+- `web/init_recorder_module.dart` loads the multi-threaded flavor when the page is cross-origin isolated, the single-threaded one otherwise, and exposes the module as `RecorderModule` and its readiness as `self.flutter_recorder_ready`.
+- Silence, stream and device events are posted from C++ to a Web Worker (`web/worker.dart`), which posts them back to the page, where `lib/src/worker/worker.dart` turns them into a Dart stream. Visualization packets are delivered by a direct JS call on the main thread.
+- JS interop bridges Dart and WASM (`lib/src/bindings/js_extension.dart`).
+
+### Engine Lifecycle and Dart Callbacks
+A hot restart or a destroyed `FlutterEngine` takes the Dart isolate away without asking native code first, while native threads may still hold its callables. Two pieces deal with that:
+
+- **The Dart callback gate** (`src/dart_callback_gate.h`). Every call of a Dart callable is wrapped in an `InvocationPass` (a shared lock, plus a check that the registration's generation is still the live one). Publishing or retiring the callables takes a `Registration` (the exclusive lock). A registration is owned by an engine id; retiring is refused to an engine that does not own it. The gate compiles away on the web.
+- **The lifecycle entry points** (`src/engine_lifecycle.h`), reached from Dart over FFI, from `FlutterRecorderPlugin.java` over JNI, and from `FlutterRecorderPlugin.mm`:
+  - `flutter_recorder_prepareEngineInit` / `...ForRequest` — record which engine owns the recorder. On iOS/macOS Dart asks the plugin class to do it over the `flutter_recorder/engine_lifecycle` method channel (`darwin_engine_lifecycle.dart`), quoting the shutdown epoch it read, so that a request overtaken by a shutdown is refused.
+  - `flutter_recorder_clearDartCallbackRegistrationsForEngine` — retire the callables of an engine (Android `onPreEngineRestart`; the Darwin handshake; macOS `applicationWillTerminate`). `Recorder.init()` calls the all-engines form when it finds the device already initialized, which is what a hot restart looks like from Dart.
+  - `flutter_recorder_requestEngineTeardownForEngine` — retire the callables and run `flutter_recorder_deinit()` on a detached thread (Android `onEngineWillDestroy` / `onDetachedFromEngine`; iOS `detachFromEngineForRegistrar`; macOS `dealloc`).
+  - `flutter_recorder_retireDartCallbacksFinalizer` — a `NativeFinalizer` that `recorder_io.dart` attaches to a token it holds while its callables are registered: it runs if the isolate goes away without `deinit()`.
+
+### Threading Model
+
+**Threads**
+
+| Thread | What runs on it |
+|--------|-----------------|
+| Audio thread (miniaudio's device thread) | `data_callback()` in `src/capture.cpp`, with 1024-frame blocks: loopback copy, filters, level, `Analyzer::onAudioData`, streaming, silence detection, recording. Device notifications (`Capture::notification_callback`) are called by miniaudio from whichever thread the backend reports on. |
+| Dart isolate thread | Every `flutter_recorder_*` call made over FFI, and later the Dart side of every callback. |
+| Analyzer worker | `Analyzer::workerThreadFunc` (native platforms only): started by `setVisualizationEnabled(true)`, joined by `setVisualizationEnabled(false)`. Copies the latest window out of the ring buffer, runs the FFT, calls the Dart visualization callable. It polls every 3 ms and sleeps 12 ms after each packet. |
+| Teardown thread | A detached `std::thread` started by `flutter_recorder_requestEngineTeardownForEngine`; runs `flutter_recorder_deinit()`. |
+| Platform thread | The JNI calls of `FlutterRecorderPlugin.java` and the Objective-C++ calls of `FlutterRecorderPlugin.mm` listed above. |
+| Finalizer thread | `flutter_recorder_retireDartCallbacksFinalizer`, run by the Dart VM. |
+| Web | Single-threaded build: everything on the main thread. Multi-threaded build: the audio callback runs on the AudioWorklet thread; events are posted to the main thread with `emscripten_audio_worklet_post_function_*`. There is no Analyzer worker on the web: the FFT runs inside the audio callback and the packet is delivered on the main thread. |
+
+**Shared state and the lock that protects it**
+
+| State | Protected by | Who takes it |
+|-------|--------------|--------------|
+| `streamBuffer`, `Capture::streamOpusPipeline`, `isStreamingData`, `streamingFormat` | `streamMutex` (`src/capture.cpp`) | Audio thread while it buffers and sends a chunk; `startStreamingData` / `stopStreamingData`. |
+| `circularBuffer`, the use of `Capture::wav` and `Capture::opusWriter`, `isRecording`, `isRecordingPaused`, `recordingFormat`, the silence state (`delayed_silence_started`, `silence_frames`) and options (`isDetectingSilence`, `silenceThresholdDb`, `silenceDuration`, `secondsOfAudioToWriteBefore`) | `recordMutex` (`src/capture.cpp`) | Audio thread for silence detection and writing; the calls that start, pause or stop a recording or set the silence options. `closeRecording()` clears `isRecording` under the lock, then closes the writers without it. |
+| The list `Filters::filters` | `Filters::mutex` | Audio thread while it runs the list; `addFilter` / `removeFilter` / `setSampleRate` for the moment they change it (a filter is built before and destroyed after, without the lock). The control thread reads the list without the lock: control calls are expected from one thread. |
+| The Speex state, the FIFOs and the parameters of the echo canceller | `EchoCancellation::mMutex` | Audio thread in `processDuplex`; `feedPlaybackData`; the parameter setters and getters. |
+| AutoGain parameters and metrics, `energy_db`, `is_silent`, `Capture::mInited`, `Capture::isLoopbackEnabled` | atomics | — |
+| Analyzer ring buffer (`m_ringBuffer`, `m_writeIndex`, `m_readIndex`) | Single writer (audio thread), single reader (worker), atomic indices | — |
+| Analyzer run state and its buffers | `m_running` / `m_shouldStop` / `m_inFlightAudioCallbacks`: disabling clears the flag, joins the worker, waits for an audio callback in flight, then frees the buffers. On the web a run serial (`isRun`, `tryBeginDispatch`, `finishDispatch`) guards the delivery. | Control thread |
+| The Dart callables (`dart*Callback`, `Analyzer::m_callback`) and their generation | The gate of `src/dart_callback_gate.h`: shared for a call, exclusive to publish or retire | Audio thread and Analyzer worker (shared); the setters and the retire functions (exclusive). |
+| `nativeInitOwnerEngineId`, `engineInitGeneration`, `engineShutdownEpoch` | `engine_lifecycle_mutex` (`src/flutter_recorder.cpp`) | The lifecycle entry points. |
+| `capturedBuffer` | `capturedBufferMutex` | Audio thread. |
+
+`FastMutex` (`src/fast_mutex.h`) is `std::recursive_mutex` on native platforms. In the multi-threaded web build it is a recursive spin lock keyed on the thread's TLS base, because the AudioWorklet thread cannot wait on a futex.
+
+Lock order, as the code takes them: the audio thread holds `Filters::mutex` and then takes `EchoCancellation::mMutex`; it holds `streamMutex` or `recordMutex` and then takes the gate shared (to call the stream or silence callable). The gate is taken exclusively only by threads that hold none of the capture locks.
+
+**Rules for the audio callback**
+
+- **No device control.** miniaudio forbids starting, stopping, uninitializing or initializing a device, and `ma_context_get_device_info()`, from inside the callback (`src/miniaudio.h`, "never stop or start the device from inside the callback").
+- **No waiting.** No `join`, sleep, condition variable or lock other than the ones in the table. In the multi-threaded web build the callback runs on the AudioWorklet thread, where a futex wait aborts the module: only `FastMutex` there; the heap is usable because that build links `emmalloc`; a function-local static must be built before the device exists (`Capture::init` builds the `Analyzer` singleton for this reason).
+- **Dart only through the trampolines.** `silenceChangedCallback`, `streamDataCallback` and `deviceNotificationCallback` in `src/flutter_recorder.cpp`, and `Analyzer::dispatchToDart`, take an `InvocationPass` before they load the callable. Never store or call a Dart callable anywhere else.
+- **Pass values, or memory the receiver owns.** The Dart function runs after the native call has returned, so a pointer must stay valid until Dart has read it: silence and notification events carry values; a stream chunk is a heap block Dart frees.
+- **Every lock in the table is shared with a control call.** A control call that does slow work while holding one keeps the audio thread waiting for that long.
+- The callback does allocate and write today: one heap block per stream chunk or Opus packet, the vectors of the echo canceller and of the Opus pipeline, and the WAV / Ogg writers, which write the file from the audio thread under `recordMutex`. New work of that kind is paid on the audio thread.
+
+Control calls (everything in `src/flutter_recorder.h`) are not serialized with each other: they are expected from one thread at a time, the Dart isolate. Only the entry points of `src/engine_lifecycle.h` are meant to be called from other threads.
 
 ## Build Commands
 
@@ -137,8 +219,8 @@ The plugin uses a platform abstraction pattern:
 # Install dependencies
 dart pub get
 
-# Generate FFI bindings (after modifying C headers)
-dart run ffigen --config ffigen.yaml
+# Generate FFI bindings (after modifying src/flutter_recorder.h)
+dart run tool/ffigen.dart
 
 # Format code
 dart format .
@@ -148,7 +230,12 @@ dart fix --apply
 
 # Analyze code
 dart analyze
+
+# Run the tests (builds the C++ harnesses with the host compiler)
+flutter test
 ```
+
+The native library needs no command of its own: `hook/build.dart` runs as part of `flutter run`, `flutter build` and `flutter test`.
 
 ### Running the Example
 ```bash
@@ -170,32 +257,46 @@ flutter run -d linux
 flutter run -d windows
 
 # Web (WASM)
-flutter run -d chrome --web-renderer canvaskit \
+flutter run -d chrome --wasm \
   --web-browser-flag '--disable-web-security' \
   -t lib/main.dart --release
 ```
 
 ### Web Build (WASM)
 ```bash
-# Compile WASM module
-cd web && sh ./compile_wasm.sh
+# Everything: worker, loader, both WASM flavors
+sh ./build_all_web.sh
 
-# Compile web worker
+# Or one at a time
+cd web && sh ./compile_wasm.sh                   # SKIP_ST=1 or SKIP_MT=1 builds one flavor
 cd web && sh ./compile_worker.sh
+cd web && sh ./compile_init_recorder_module.sh
 ```
 
-**Note**: Web builds require Emscripten SDK installed.
+**Note**: Web builds require Emscripten SDK installed. `compile_wasm.sh` clones the Ogg, Opus and SpeexDSP sources into `xiph/` at pinned commits if they are missing. The generated files in `web/` are checked in and listed as assets in `pubspec.yaml`: rebuild them after changing `src/`.
 
 ### FFI Binding Regeneration
 If you modify `src/flutter_recorder.h`, regenerate the Dart bindings:
 
 ```bash
 # Standard method
-dart run ffigen --config ffigen.yaml
+dart run tool/ffigen.dart
 
-# With custom GCC path (if needed)
+# With custom GCC path (if needed, on Linux)
 export CPATH="$(clang -v 2>&1 | grep "Selected GCC installation" | rev | cut -d' ' -f1 | rev)/include"
-dart run ffigen --config ffigen.yaml
+dart run tool/ffigen.dart
+```
+
+A function added to the header is exported by the web build too (`FFI_PLUGIN_EXPORT` marks it as used): rebuild the web module and declare the function in `lib/src/bindings/js_extension.dart`.
+
+### Xiph Libraries
+Ogg, Opus and SpeexDSP are prebuilt and checked in for each platform (`android/libs/<abi>`, `ios/Frameworks`, `macos/libs`, `linux/libs`, `windows/libs`), with an `fr_` prefix where they are shared libraries so that they do not collide with other plugins. `xiph/build_*.sh` rebuild them. On desktop an app can link the system libraries instead, with a user define in its `pubspec.yaml`:
+
+```yaml
+hooks:
+  user_defines:
+    flutter_recorder:
+      linux_use_system_xiph: true   # also macos_use_system_xiph, windows_use_system_xiph
 ```
 
 ## Code Style Guidelines
@@ -216,6 +317,8 @@ dart run ffigen --config ffigen.yaml
 - Header guards required (e.g., `#ifndef FLUTTER_RECORDER_H`)
 - Prefer `std::unique_ptr` for memory management
 - Use `nullptr` instead of `NULL`
+- State shared with the audio thread goes under one of the locks of the threading model, or is atomic
+- `src/miniaudio.h`, `src/pffft/` and the Xiph libraries are third party: do not edit them
 
 ### Documentation
 - All public Dart APIs must have doc comments (`///`)
@@ -228,30 +331,53 @@ The project has both automated and manual tests.
 
 ### Automated Tests
 
-- **Dart tests**: Run with `flutter test` in the repository root. None of them opens a capture device.
-  - `test/android_input_preset_test.dart` — verifies stable native values for `AndroidInputPreset`.
-  - `test/autogain_metadata_test.dart` — verifies `AutoGainEnum` indices, writable/metric separation, and filter parameter count.
-  - `test/analyzer_test.dart` — the defaults of the FFT smoothing and decibel range getters, and it builds and runs `test/cpp/analyzer_test.cpp` (below).
-  - `test/echo_cancellation_test.dart` — a NaN or infinite filter parameter set from Dart changes nothing, and on macOS it builds and runs `test/cpp/echo_cancellation_test.cpp` (below).
-- **C++ tests**, standalone harnesses under `test/cpp/`:
-  - `autogain_test.cpp` — the AutoGain filter. Compile it with the AutoGain filter sources and miniaudio headers, then run the resulting binary.
-  - `echo_cancellation_test.cpp` — the parameters of the Echo Cancellation filter (NaN and infinite values ignored, finite ones clamped) and the values `Filters` keeps for it. Links the SpeexDSP of `macos/libs`; its header comment has the command to run it by hand.
-  - `analyzer_test.cpp` — the FFT smoothing (attack and decay) and the decibel range of the visualization analyzer, fed with frames and no device. `test/analyzer_test.dart` runs it with the flags of the build hook, with those of the Android build, and as WebAssembly under Node when `emcc` is installed. Its header comment has the commands to run it by hand.
+Run with `flutter test` in the repository root. No test opens a capture device. Several build a C++ harness from `test/cpp/` with the host compiler (`c++`, `cc`) in a temporary folder and run it; such a test is skipped where its harness cannot be built (see each entry).
+
+- **Dart tests** (`test/`):
+  - `aec_loopback_and_device_enum_test.dart` — reads `src/` for the contracts of echo cancellation, loopback and device enumeration (duplex only with loopback, the enumeration context, the freeing of names); the Dart API before `init`.
+  - `analyzer_test.dart` — the defaults of the FFT smoothing and decibel range getters; that the Android flags keep `-fno-finite-math-only`; builds and runs `test/cpp/analyzer_test.cpp` (not on Windows) with the flags of the build hook, with those of Android, and as WebAssembly under Node when `emcc` and `node` are installed.
+  - `android_input_preset_test.dart` — stable native values of `AndroidInputPreset`, `IosInputPreset` and `WebInputPreset`.
+  - `audio_data_container_test.dart` — the conversions of `AudioDataContainer` between PCM formats.
+  - `audio_visualization_test.dart` — `VisualizationKind`, `VisualizationChannel` and `AudioVisualizationData`.
+  - `autogain_metadata_test.dart` — `AutoGainEnum` indices, writable/metric separation, and filter parameter count.
+  - `capture_input_format_test.dart` — reads `src/capture.cpp` for the sample width of the callback; builds and runs `test/cpp/capture_waveform_buffer_test.cpp` (not on Windows).
+  - `capture_threading_test.dart` — reads `src/capture.cpp` (and `filters.cpp`, `capture.h`) for the locks of the threading model: which lock the audio callback and each control call take, and in which order the writers are closed. It runs no thread.
+  - `darwin_engine_lifecycle_test.dart` — the iOS/macOS engine handshake of `darwin_engine_lifecycle.dart`, against a mocked method channel.
+  - `echo_cancellation_metadata_test.dart` — `EchoCancellationEnum` indices, parameter count and ranges.
+  - `echo_cancellation_test.dart` — a NaN or infinite filter parameter set from Dart changes nothing; on macOS it builds and runs `test/cpp/echo_cancellation_test.cpp` with ASan/UBSan, with the flags of the build hook and with those of Android.
+  - `opensl_capture_shutdown_test.dart` — reads `src/miniaudio.h` for the order in which the OpenSL capture is stopped.
+  - `recorder_device_notification_test.dart` — `RecorderDeviceNotification` values and the notification stream.
+  - `recording_streaming_format_test.dart` — `RecordingFormat` and `StreamingFormat` values.
+  - `recording_test.dart` — builds and runs `test/cpp/circular_buffer_test.cpp` (not on Windows) and, on macOS, `test/cpp/recording_test.cpp`, both with ASan/UBSan; reads `src/` for the contracts of the recording and of silence detection.
+  - `skills_install_test.dart` — the installer of the agent skills (`bin/skills.dart`).
+  - `system_xiph_test.dart` — on Linux and macOS, runs the build hook with `<os>_use_system_xiph`; skipped unless `pkg-config` finds `ogg`, `opus` and `speexdsp`.
+  - `web_build_test.dart` — the two glue files checked into `web/` have what the Dart code reads, and the options `web/compile_wasm.sh` must keep (no `EXPORT_ALL`, `emmalloc` for the multi-threaded build, `ASYNCIFY` only there).
+  - `windows_native_loading_test.dart` — on Windows, the library and its bundled DLLs load.
+- **C++ harnesses** (`test/cpp/`), standalone programs with no audio device; the header comment of each has the command to build it by hand:
+  - `analyzer_test.cpp` — the FFT level, smoothing (attack and decay) and decibel range of the Analyzer, fed with frames; its worker thread is real. Run by `test/analyzer_test.dart`.
+  - `autogain_test.cpp` — the AutoGain filter. No Dart test runs it: compile it with the AutoGain filter sources and miniaudio headers, then run the resulting binary.
+  - `capture_waveform_buffer_test.cpp` — non-float input is not read as float waveform data. Run by `test/capture_input_format_test.dart`.
+  - `circular_buffer_test.cpp` — `CircularBuffer`: order, overflow, whole frames, a model check. Run by `test/recording_test.dart`.
+  - `echo_cancellation_test.cpp` — the parameters of the Echo Cancellation filter (NaN and infinite values ignored, finite ones clamped) and the values `Filters` keeps for it. Links the SpeexDSP of `macos/libs`. Run by `test/echo_cancellation_test.dart`.
+  - `recording_test.cpp` — plays the audio thread: calls `data_callback()` with a known signal and reads the WAV and Ogg Opus files back (silence, pre-roll, pause, restart). Links `src/capture.cpp` and the writers with only miniaudio's null backend. Run by `test/recording_test.dart`.
+
+Sanitizers: the harnesses that use one use `-fsanitize=address,undefined`. None is built with ThreadSanitizer, and no test runs the audio callback on one thread against the API on another.
 
 ### Manual Testing Checklist
 1. Device enumeration (`listCaptureDevices`)
 2. Initialization with different formats (`PCMFormat.f32le` recommended for visualization)
 3. Start/stop audio capture
-4. WAV recording with pause/resume
+4. WAV and Ogg Opus recording with pause/resume
 5. Real-time FFT and waveform visualization
 6. Silence detection functionality
-7. Audio streaming
-8. Filter activation/deactivation (Auto Gain, Echo Cancellation)
-9. Cross-platform verification
+7. Audio streaming (PCM and Opus)
+8. Filter activation/deactivation (Auto Gain, Echo Cancellation), loopback
+9. Hot restart while capturing, and on Android/iOS destroying the engine
+10. Cross-platform verification, both web flavors included
 
 ## CI/CD
 
-Continuous integration is configured in [`.github/workflows/analyze.yaml`](.github/workflows/analyze.yaml). The workflow runs on pushes and pull requests to `main` and performs:
+Continuous integration is configured in [`.github/workflows/analyze.yaml`](.github/workflows/analyze.yaml). The workflow runs on `ubuntu-latest`, on pushes and pull requests to `main`, and performs:
 
 - `flutter doctor` — verify Flutter installation.
 - `flutter pub get` — install dependencies.
@@ -259,28 +385,41 @@ Continuous integration is configured in [`.github/workflows/analyze.yaml`](.gith
 - `dart format -o none --set-exit-if-changed .` — enforce formatting.
 - `flutter pub publish --dry-run` — validate pub.dev requirements.
 
+The workflow does not run `flutter test`: the tests run locally.
+
 ## Platform-Specific Notes
 
 ### Android
 - Requires `RECORD_AUDIO` permission in `AndroidManifest.xml`
 - Supports Android 15 16k page size (configured in `hook/build.dart`)
 - Built with `-ffast-math -fno-finite-math-only`: the second flag keeps the `std::isfinite` checks, which `-ffast-math` alone removes
+- `FlutterRecorderPlugin.java` listens to the engine (`onPreEngineRestart`, `onEngineWillDestroy`, `onDetachedFromEngine`) and calls the lifecycle entry points over JNI
+- The prebuilt `libfr_ogg.so`, `libfr_opus.so` and `libfr_speexdsp.so` are bundled as code assets, per ABI
+- With the `voiceCommunication` input preset and the default device the capture uses the OpenSL backend instead of AAudio (`Capture::init`)
 
 ### iOS / macOS
 - Requires `NSMicrophoneUsageDescription` in `Info.plist`
 - macOS: Enable "Audio input" capability in entitlements
+- miniaudio is compiled as Objective-C++ (`src/flutter_recorder_miniaudio_objc.mm`) into a static library that the plugin library links; `ios/miniaudio_objc_prefix.h` is force-included to rename miniaudio's Objective-C class, so that it does not clash with other plugins that embed miniaudio
+- The plugin does not configure the `AVAudioSession`, unless an `iosInputPreset` is passed to `init()`
+- `FlutterRecorderPlugin.mm` (podspec and Swift package) handles the `flutter_recorder/engine_lifecycle` method channel and requests the teardown when the engine goes away; its references to the C API are resolved at load time (`-undefined dynamic_lookup`)
 
 ### Linux
-- Requires GStreamer installed
+- Uses ALSA: the ALSA development package is needed to build (`libasound2-dev`); PulseAudio is disabled in miniaudio (`MA_NO_PULSEAUDIO`)
+- The prebuilt Xiph libraries are x86_64 only: on other architectures use `linux_use_system_xiph`
 - Avoid Flutter snap installation (use official installer)
+
+### Windows
+- The prebuilt `fr_ogg.dll`, `fr_opus.dll` and `fr_speexdsp.dll` are bundled as code assets; `windows_use_system_xiph` links vcpkg's instead
 
 ### Web
 - Add to `web/index.html`:
 ```html
-<script src="assets/packages/flutter_recorder/web/libflutter_recorder_plugin.js" defer></script>
 <script src="assets/packages/flutter_recorder/web/init_recorder_module.dart.js" defer></script>
 ```
-- WASM assets are conditionally included (waiting for Flutter conditional asset support)
+- The loader picks the build flavor. The multi-threaded one needs a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`); a page that loads a glue script itself gets that one
+- WASM assets are listed in `pubspec.yaml` with `platforms: [web]`
+- `feedPlaybackData` does nothing on the web
 
 ## Common Patterns
 
@@ -296,8 +435,11 @@ await Recorder.instance.init(
 // Start capture
 Recorder.instance.start();
 
-// Start recording to file
-Recorder.instance.startRecording(completeFilePath: '/path/to/file.wav');
+// Start recording to file (WAV by default)
+Recorder.instance.startRecording(
+  completeFilePath: '/path/to/file.opus',
+  format: RecordingFormat.opusOgg,
+);
 
 // Get real-time data
 final volume = Recorder.instance.getVolumeDb();
@@ -307,7 +449,12 @@ Recorder.instance.audioVisualizationEvents.listen((data) {
   final wave = data.waveData; // samples, -1.0 to 1.0
 });
 
+// Stream the audio
+Recorder.instance.uint8ListStream.listen((chunk) { /* ... */ });
+Recorder.instance.startStreamingData(format: StreamingFormat.pcm);
+
 // Stop
+Recorder.instance.stopStreamingData();
 Recorder.instance.stopRecording();
 Recorder.instance.stop();
 Recorder.instance.deinit();
@@ -342,16 +489,18 @@ Recorder.instance.filters.autoGainFilter.deactivate();
 1. **Microphone Permissions**: Always request permission before initializing on mobile platforms
 2. **File Path Validation**: The plugin validates file paths platform-specifically (Windows reserved names, invalid characters, etc.)
 3. **Web Security**: Use `--disable-web-security` only for local development with web platform
-4. **Memory Safety**: Native code uses proper allocation/deallocation patterns; FFI bindings handle pointer management
+4. **Memory Safety**: Memory that crosses the FFI has one owner: what native code allocates for Dart (stream chunks, parameter names) is freed by Dart with `flutter_recorder_nativeFree`; what Dart allocates for a call it frees after the call
 
 ## Release Process
 
 1. Update version in `pubspec.yaml`
 2. Update `CHANGELOG.md` with changes
-3. Run `dart analyze` to ensure no issues
-4. Run `dart format .` to ensure consistent formatting
-5. Test on all target platforms using the example app
-6. Tag release and publish to pub.dev
+3. Rebuild the web assets (`build_all_web.sh`) if `src/` changed
+4. Run `dart analyze` to ensure no issues
+5. Run `dart format .` to ensure consistent formatting
+6. Run `flutter test`
+7. Test on all target platforms using the example app
+8. Tag release and publish to pub.dev
 
 ## Resources
 
@@ -362,9 +511,13 @@ Recorder.instance.filters.autoGainFilter.deactivate();
 
 ## Related Agent Customizations
 
-- **Regenerate FFI Bindings** (`/regenerate-ffi-bindings`): Step-by-step workflow for re-running `ffigen` after C header changes.
-- **Add Audio Filter** (`/add-audio-filter`): Workflow for adding a new C++ audio filter and exposing it to Dart.
-- **C Header Changes** instruction: Auto-attaches when editing `.h` files in `src/` and reminds the agent to regenerate bindings and run tests.
+The repository ships agent skills for the *users* of the package, in `skills/`: `flutter-recorder-setup`, `-recording`, `-streaming`, `-silence-detection`, `-visualization`, `-autogain`, `-echo-cancellation` and `-idioms`. Each is a folder with a `SKILL.md` that has a `version:` field.
+
+- `dart run flutter_recorder:skills` (`bin/skills.dart`) installs or updates them in the agent folders of an app (`.claude`, `.cursor`, `.codex`, `.opencode`, `.cline`, `.gemini`, or `.agents` when none exists); `--check` only reports.
+- When the content of a skill changes, bump its `version:`, or installed copies are not offered the update.
+- When the public API changes, update the skills that teach it.
+
+There are no agent customizations for working *on* this repository other than this file.
 
 ## Maintainer
 
