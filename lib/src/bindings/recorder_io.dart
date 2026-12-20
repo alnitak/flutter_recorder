@@ -284,57 +284,43 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   List<CaptureDevice> listCaptureDevices() {
-    final ret = <CaptureDevice>[];
-    final ffi.Pointer<ffi.Pointer<ffi.Char>> deviceNames = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Char>>>() * 255,
-    );
-    final ffi.Pointer<ffi.Pointer<ffi.Int>> deviceIds = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Int>>>() * 50,
-    );
-    final ffi.Pointer<ffi.Pointer<ffi.Int>> deviceIsDefault = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Int>>>() * 50,
-    );
-    final ffi.Pointer<ffi.Int> nDevices = calloc();
+    return using((Arena arena) {
+      final deviceNames = arena<ffi.Pointer<ffi.Char>>(maxCaptureDevices);
+      final deviceIds = arena<ffi.Pointer<ffi.Int>>(maxCaptureDevices);
+      final deviceIsDefault = arena<ffi.Pointer<ffi.Int>>(maxCaptureDevices);
+      final nDevices = arena<ffi.Int>();
 
-    bindings.flutter_recorder_listCaptureDevices(
-      deviceNames,
-      deviceIds,
-      deviceIsDefault,
-      nDevices,
-    );
+      bindings.flutter_recorder_listCaptureDevices(
+        deviceNames,
+        deviceIds,
+        deviceIsDefault,
+        nDevices,
+        maxCaptureDevices,
+      );
 
-    final ndev = nDevices.value;
-    for (var i = 0; i < ndev; i++) {
-      var s = 'no name';
-      final s1 = (deviceNames + i).value;
-      if (s1 != ffi.nullptr) {
-        s = s1.cast<Utf8>().toDartString();
+      final ret = <CaptureDevice>[];
+      final ndev = nDevices.value;
+      for (var i = 0; i < ndev; i++) {
+        final name = deviceNames[i];
+        ret.add(
+          CaptureDevice(
+            name == ffi.nullptr ? 'no name' : name.cast<Utf8>().toDartString(),
+            deviceIsDefault[i].value == 1,
+            deviceIds[i].value,
+          ),
+        );
       }
-      final id1 = (deviceIds + i).value;
-      final id = id1.value;
-      final n1 = (deviceIsDefault + i).value;
-      final n = n1.value;
-      ret.add(CaptureDevice(s, n == 1, id));
-    }
 
-    // Free allocated memory is done in C.
-    // This work on all platforms but not on win.
-    // for (int i = 0; i < ndev; i++) {
-    //   calloc.free(devices.elementAt(i).value.ref.name);
-    //   calloc.free(devices.elementAt(i).value);
-    // }
-    bindings.flutter_recorder_freeListCaptureDevices(
-      deviceNames,
-      deviceIds,
-      deviceIsDefault,
-      ndev,
-    );
-
-    calloc
-      ..free(deviceNames)
-      ..free(deviceIds)
-      ..free(nDevices);
-    return ret;
+      // The entries were allocated by the native side, which frees them; the
+      // arrays are the arena's.
+      bindings.flutter_recorder_freeListCaptureDevices(
+        deviceNames,
+        deviceIds,
+        deviceIsDefault,
+        ndev,
+      );
+      return ret;
+    });
   }
 
   @override

@@ -124,6 +124,7 @@ external void wasmListCaptureDevices(
   int deviceIdPtr,
   int isDefaultPtr,
   int nDevicePtr,
+  int capacity,
 );
 
 @JS('RecorderModule._flutter_recorder_freeListCaptureDevices')

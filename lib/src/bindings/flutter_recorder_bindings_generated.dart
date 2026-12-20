@@ -46,6 +46,8 @@ external void flutter_recorder_feedPlaybackData(
   int pcmFormat,
 );
 
+/// Frees the [n_devices] entries flutter_recorder_listCaptureDevices()
+/// wrote, not the arrays that hold them.
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
@@ -120,12 +122,18 @@ external int flutter_recorder_isLoopbackEnabled();
 @ffi.Native<ffi.Int Function()>()
 external int flutter_recorder_isVisualizationEnabled();
 
+/// Fills the first entries of [devicesName], [deviceId] and [isDefault],
+/// each an array of [capacity] pointers, with one capture device each,
+/// and their number in [n_devices]; a device past [capacity] is left out.
+/// Each entry is a block of its own: free them with
+/// flutter_recorder_freeListCaptureDevices().
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
     ffi.Pointer<ffi.Pointer<ffi.Int>>,
     ffi.Pointer<ffi.Pointer<ffi.Int>>,
     ffi.Pointer<ffi.Int>,
+    ffi.Int,
   )
 >()
 external void flutter_recorder_listCaptureDevices(
@@ -133,6 +141,7 @@ external void flutter_recorder_listCaptureDevices(
   ffi.Pointer<ffi.Pointer<ffi.Int>> deviceId,
   ffi.Pointer<ffi.Pointer<ffi.Int>> isDefault,
   ffi.Pointer<ffi.Int> n_devices,
+  int capacity,
 );
 
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>()

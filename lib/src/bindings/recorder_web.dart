@@ -339,13 +339,19 @@ class RecorderWeb extends RecorderImpl {
   List<CaptureDevice> listCaptureDevices() {
     if (!_isModuleInstantiated()) return [];
 
-    /// allocate 50 device strings
-    final namesPtr = wasmMalloc(50 * 255);
-    final deviceIdPtr = wasmMalloc(50 * 4);
-    final isDefaultPtr = wasmMalloc(50 * 4);
-    final nDevicesPtr = wasmMalloc(4); // 4 bytes for an int
+    // Three arrays of pointers (4 bytes in wasm32), and one int.
+    final namesPtr = wasmMalloc(maxCaptureDevices * 4);
+    final deviceIdPtr = wasmMalloc(maxCaptureDevices * 4);
+    final isDefaultPtr = wasmMalloc(maxCaptureDevices * 4);
+    final nDevicesPtr = wasmMalloc(4);
 
-    wasmListCaptureDevices(namesPtr, deviceIdPtr, isDefaultPtr, nDevicesPtr);
+    wasmListCaptureDevices(
+      namesPtr,
+      deviceIdPtr,
+      isDefaultPtr,
+      nDevicesPtr,
+      maxCaptureDevices,
+    );
 
     final nDevices = wasmGetI32Value(nDevicesPtr, '*');
     final devices = <CaptureDevice>[];

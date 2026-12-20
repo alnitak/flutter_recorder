@@ -1,5 +1,8 @@
+import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
+import 'package:flutter_recorder/flutter_recorder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The text of a method of `recorder_io.dart` from [start] up to the `}` that
@@ -10,6 +13,70 @@ String _method(String source, String start) {
   final to = source.indexOf('\n  }\n', from);
   expect(to, greaterThan(from), reason: 'end of $start not found');
   return source.substring(from, to);
+}
+
+// malloc_statistics_t of <malloc/malloc.h> (macOS).
+final class _MallocStatistics extends Struct {
+  @UnsignedInt()
+  external int blocksInUse;
+  @Size()
+  external int sizeInUse;
+  @Size()
+  external int maxSizeInUse;
+  @Size()
+  external int sizeAllocated;
+}
+
+// struct mallinfo2 of <malloc.h> (glibc 2.33 and later).
+final class _MallInfo2 extends Struct {
+  @Size()
+  external int arena;
+  @Size()
+  external int ordblks;
+  @Size()
+  external int smblks;
+  @Size()
+  external int hblks;
+  @Size()
+  external int hblkhd;
+  @Size()
+  external int usmblks;
+  @Size()
+  external int fsmblks;
+  @Size()
+  external int uordblks;
+  @Size()
+  external int fordblks;
+  @Size()
+  external int keepcost;
+}
+
+/// The bytes of the C heap in use, or null where this test cannot read it.
+int Function()? _heapInUse() {
+  final process = DynamicLibrary.process();
+  if (Platform.isMacOS && process.providesSymbol('malloc_zone_statistics')) {
+    final statistics = process
+        .lookupFunction<
+          Void Function(Pointer<Void>, Pointer<_MallocStatistics>),
+          void Function(Pointer<Void>, Pointer<_MallocStatistics>)
+        >('malloc_zone_statistics');
+    return () => using((Arena arena) {
+      final stats = arena<_MallocStatistics>();
+      statistics(nullptr, stats);
+      return stats.ref.sizeInUse;
+    });
+  }
+  if (Platform.isLinux && process.providesSymbol('mallinfo2')) {
+    final mallinfo2 = process
+        .lookupFunction<_MallInfo2 Function(), _MallInfo2 Function()>(
+          'mallinfo2',
+        );
+    return () {
+      final info = mallinfo2();
+      return info.uordblks + info.hblkhd;
+    };
+  }
+  return null;
 }
 
 // The Dart side of the FFI on IO platforms: what it allocates for a call is
@@ -59,4 +126,26 @@ void main() {
       expect(start, contains('path.toNativeUtf8(allocator: arena)'));
     });
   });
+
+  // listCaptureDevices allocates the arrays the native side fills, and the
+  // native side allocates each entry. It needs no device and no permission.
+  test('listCaptureDevices leaves the C heap as it found it', () {
+    final heapInUse = _heapInUse();
+    if (heapInUse == null) {
+      markTestSkipped('the C heap is read on macOS and on Linux (glibc)');
+      return;
+    }
+    final recorder = Recorder.instance;
+    for (var i = 0; i < 200; i++) {
+      recorder.listCaptureDevices();
+    }
+    const calls = 3000;
+    final before = heapInUse();
+    for (var i = 0; i < calls; i++) {
+      recorder.listCaptureDevices();
+    }
+    final perCall = (heapInUse() - before) / calls;
+    // Before M1 was fixed: 3,584 bytes per call on macOS.
+    expect(perCall, lessThan(64), reason: '$perCall bytes per call');
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }

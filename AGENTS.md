@@ -338,7 +338,7 @@ The project has both automated and manual tests.
 Run with `flutter test` in the repository root. No test opens a capture device. Several build a C++ harness from `test/cpp/` with the host compiler (`c++`, `cc`) in a temporary folder and run it; such a test is skipped where its harness cannot be built (see each entry).
 
 - **Dart tests** (`test/`):
-  - `aec_loopback_and_device_enum_test.dart` — reads `src/` for the contracts of echo cancellation, loopback and device enumeration (duplex only with loopback, the enumeration context, the freeing of names); the Dart API before `init`.
+  - `aec_loopback_and_device_enum_test.dart` — reads `src/` for the contracts of echo cancellation, loopback and device enumeration (duplex only with loopback, the enumeration context, the freeing of names); the Dart API before `init`; builds and runs `test/cpp/device_list_test.cpp` (macOS and Linux) with ASan/UBSan.
   - `analyzer_test.dart` — the defaults of the FFT smoothing and decibel range getters; that the Android flags keep `-fno-finite-math-only`; builds and runs `test/cpp/analyzer_test.cpp` (not on Windows) with the flags of the build hook, with those of Android, and as WebAssembly under Node when `emcc` and `node` are installed.
   - `android_input_preset_test.dart` — stable native values of `AndroidInputPreset`, `IosInputPreset` and `WebInputPreset`.
   - `audio_data_container_test.dart` — the conversions of `AudioDataContainer` between PCM formats.
@@ -350,7 +350,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `darwin_engine_lifecycle_test.dart` — the iOS/macOS engine handshake of `darwin_engine_lifecycle.dart`, against a mocked method channel.
   - `engine_teardown_test.dart` — builds and runs `test/cpp/engine_teardown_test.cpp` (macOS and Linux) in a plain build (miniaudio's assertions on), a release build and a ThreadSanitizer build.
   - `echo_cancellation_metadata_test.dart` — `EchoCancellationEnum` indices, parameter count and ranges.
-  - `ffi_memory_test.dart` — reads `recorder_io.dart`: the callables are retired before they are closed, and the path given to `startRecording` is freed.
+  - `ffi_memory_test.dart` — reads `recorder_io.dart`: the callables are retired before they are closed, and the path given to `startRecording` is freed. Calls `listCaptureDevices()` thousands of times and checks that the C heap in use does not grow (`malloc_zone_statistics` on macOS, `mallinfo2` on Linux; skipped elsewhere).
   - `echo_cancellation_test.dart` — a NaN or infinite filter parameter set from Dart changes nothing; on macOS it builds and runs `test/cpp/echo_cancellation_test.cpp` with ASan/UBSan, with the flags of the build hook and with those of Android.
   - `opensl_capture_shutdown_test.dart` — reads `src/miniaudio.h` for the order in which the OpenSL capture is stopped.
   - `recorder_device_notification_test.dart` — `RecorderDeviceNotification` values and the notification stream.
@@ -368,6 +368,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `api_race_test.cpp` — one thread calls the real `data_callback()` (tone, then silence) and reports device notifications, the main thread calls the C API: `callbacks` (register and retire while streaming with silence detection on), `stream`, `record`, `filters`, `viz` (enable and disable the visualization while the audio thread, not paced, comes round the analyzer's ring; the signal is a ramp, and a window that mixes two laps fails it). Run by `test/capture_threading_test.dart`.
   - `callback_retire_test.cpp` — retires the Dart callbacks (per engine, all engines, the finalizer, and with another thread starting and stopping the visualization) while the Analyzer worker runs; a hang fails it. Run by `test/callback_retire_test.dart`.
   - `capture_waveform_buffer_test.cpp` — non-float input is not read as float waveform data. Run by `test/capture_input_format_test.dart`.
+  - `device_list_test.cpp` — `flutter_recorder_listCaptureDevices` stops at the capacity it is given (arrays of exactly that size, so that AddressSanitizer catches an entry past it). Run by `test/aec_loopback_and_device_enum_test.dart`.
   - `circular_buffer_test.cpp` — `CircularBuffer`: order, overflow, whole frames, a model check. Run by `test/recording_test.dart`.
   - `engine_teardown_test.cpp` — an engine that captures is torn down and the next one initializes and starts the recorder at once or after a short delay, directly or as `Recorder.init()` does when it finds the device initialized; the teardown must leave the new device alone. Run by `test/engine_teardown_test.dart`.
   - `echo_cancellation_test.cpp` — the parameters of the Echo Cancellation filter (NaN and infinite values ignored, finite ones clamped) and the values `Filters` keeps for it. Links the SpeexDSP of `macos/libs`. Run by `test/echo_cancellation_test.dart`.

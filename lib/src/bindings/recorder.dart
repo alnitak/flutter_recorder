@@ -14,6 +14,11 @@ import 'package:meta/meta.dart';
 export 'package:flutter_recorder/src/bindings/recorder_io.dart'
     if (dart.library.js_interop) 'package:flutter_recorder/src/bindings/recorder_web.dart';
 
+/// The most capture devices `listCaptureDevices()` reports: the size of the
+/// arrays the native side fills.
+@internal
+const int maxCaptureDevices = 256;
+
 /// Use this class to _capture_ audio (such as from a microphone).
 abstract class RecorderImpl {
   /// The device ID used to initialize the device.

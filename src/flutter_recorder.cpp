@@ -435,12 +435,13 @@ FFI_PLUGIN_EXPORT void flutter_recorder_listCaptureDevices(
     char **devicesName,
     int **deviceId,
     int **isDefault,
-    int *n_devices)
+    int *n_devices,
+    int capacity)
 {
     std::vector<CaptureDevice> d = capture.listCaptureDevices();
 
     int numDevices = 0;
-    for (int i = 0; i < (int)d.size(); i++)
+    for (int i = 0; i < (int)d.size() && numDevices < capacity; i++)
     {
         // The length first: the scan below reads the first 5 chars.
         if (strlen(d[i].name) <= 5)
@@ -456,9 +457,9 @@ FFI_PLUGIN_EXPORT void flutter_recorder_listCaptureDevices(
             continue;
 
         devicesName[numDevices] = strdup(d[i].name);
-        isDefault[numDevices] = (int *)malloc(sizeof(int *));
+        isDefault[numDevices] = (int *)malloc(sizeof(int));
         *isDefault[numDevices] = d[i].isDefault;
-        deviceId[numDevices] = (int *)malloc(sizeof(int *));
+        deviceId[numDevices] = (int *)malloc(sizeof(int));
         *deviceId[numDevices] = d[i].id;
 
         numDevices++;

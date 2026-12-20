@@ -48,12 +48,20 @@ extern "C"
 
     FFI_PLUGIN_EXPORT void flutter_recorder_nativeFree(void *pointer);
 
+    /// Fills the first entries of [devicesName], [deviceId] and [isDefault],
+    /// each an array of [capacity] pointers, with one capture device each,
+    /// and their number in [n_devices]; a device past [capacity] is left out.
+    /// Each entry is a block of its own: free them with
+    /// flutter_recorder_freeListCaptureDevices().
     FFI_PLUGIN_EXPORT void flutter_recorder_listCaptureDevices(
         char **devicesName,
         int **deviceId,
         int **isDefault,
-        int *n_devices);
+        int *n_devices,
+        int capacity);
 
+    /// Frees the [n_devices] entries flutter_recorder_listCaptureDevices()
+    /// wrote, not the arrays that hold them.
     FFI_PLUGIN_EXPORT void flutter_recorder_freeListCaptureDevices(
         char **devicesName,
         int **deviceId,
