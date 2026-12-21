@@ -450,6 +450,27 @@ void caseRange()
     std::printf("    a NaN, infinite or inverted range changes nothing\n");
 }
 
+void caseChannelMismatch()
+{
+    Analyzer a;
+    a.setSmoothing(0.f, 0.f);
+    enable(a, VISUALIZATION_CHANNEL_MERGED, 4);
+
+    auto stereo = tone({kAmp, kAmp});
+    a.onAudioData(stereo.data(), kWindow, 0);
+    a.onAudioData(stereo.data(), kWindow, -1);
+
+    Packet p;
+    if (!feed(a, stereo, 2, p))
+        return;
+    CHECK(p.channels == 1, "merged channels: %d", p.channels);
+    const float expected = normalized(kSteadyDb);
+    CHECK(std::fabs(p.bins[0][kBin] - expected) < 0.01f,
+          "merged 2ch on 4ch analyzer peak bin %d: %f vs %f",
+          kBin, p.bins[0][kBin], expected);
+    std::printf("    mismatched and non-positive channel counts stay in bounds\n");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -472,6 +493,7 @@ int main(int argc, char **argv)
         {"smoothing", caseSmoothing},
         {"nonfinite", caseNonFinite},
         {"range", caseRange},
+        {"mismatch", caseChannelMismatch},
     };
     const char *only = argc > 1 ? argv[1] : nullptr;
     int ran = 0;

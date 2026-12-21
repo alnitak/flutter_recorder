@@ -282,7 +282,8 @@ void Analyzer::cleanupBuffers() {
 }
 
 void Analyzer::onAudioData(const float *data, unsigned int frames, int channels) {
-  if (!m_running.load(std::memory_order_acquire) || data == nullptr || frames == 0) {
+  if (!m_running.load(std::memory_order_acquire) || data == nullptr ||
+      frames == 0 || channels <= 0) {
     return;
   }
 
@@ -295,7 +296,7 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
   const size_t writeIdx = m_writeIndex.load(std::memory_order_relaxed);
 
   if (m_channelSelection == VISUALIZATION_CHANNEL_MERGED) {
-    if (channels > 1 && m_hasChannelConverter) {
+    if (channels > 1 && m_hasChannelConverter && channels == m_captureChannels) {
       if (m_scratchConverted.size() < frames) {
         m_scratchConverted.resize(frames);
       }
@@ -305,10 +306,20 @@ void Analyzer::onAudioData(const float *data, unsigned int frames, int channels)
         m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
             m_scratchConverted[i];
       }
+    } else if (channels > 1) {
+      const float invChannels = 1.0f / static_cast<float>(channels);
+      for (unsigned int i = 0; i < frames; i++) {
+        float sum = 0.0f;
+        for (int c = 0; c < channels; c++) {
+          sum += data[i * channels + c];
+        }
+        m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
+            sum * invChannels;
+      }
     } else {
       for (unsigned int i = 0; i < frames; i++) {
         m_ringBuffer[0][(writeIdx + i) & (kRingBufferSize - 1)] =
-            data[i * channels];
+            data[i];
       }
     }
   } else if (m_channelSelection == VISUALIZATION_CHANNEL_ALL) {
