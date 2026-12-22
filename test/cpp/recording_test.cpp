@@ -28,6 +28,18 @@
 //            comes back sooner is reported in no way, and a silence that
 //            was reported always ends;
 //   level    with 2 channels the level is that of the whole callback.
+//   seconds  setSecondsOfAudioToWriteBefore() ignores a NaN and an infinity,
+//            and keeps the rest between 0 and its maximum;
+//   preroll  seconds kept from before a sound are written over the next
+//            callbacks, never all in one, and the file is the same: also
+//            when a silence, a stop, a pause, a new number of seconds or the
+//            end of silence detection comes while they are being written.
+//   tail     the stream delivers every frame it is given: the PCM frames
+//            that do not fill a chunk come as a last, shorter chunk when the
+//            streaming stops, or before the first chunk of a stream started
+//            in its place; a stream of whole chunks ends with no empty one;
+//            the device opened again (setLoopback) cuts no chunk short; the
+//            last Opus packets carry the end of the audio.
 //
 // No audio hardware: miniaudio is built with its null backend alone, which
 // gives Capture::init() a device that is never started.
@@ -50,12 +62,15 @@
 #include "miniaudio.h"
 
 #include "capture.h"
+#include "event_callbacks.h"
 #include "opus_ogg_writer.h"
 
 #include <opus/opus.h>
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
+#include <sys/stat.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -66,9 +81,9 @@
 #include <vector>
 
 // What src/flutter_recorder.cpp defines for the plugin.
-dartSilenceChangedCallback_t nativeSilenceChangedCallback = nullptr;
-dartStreamDataCallback_t nativeStreamDataCallback = nullptr;
-void (*nativeDeviceNotificationCallback)(int) = nullptr;
+std::atomic<dartSilenceChangedCallback_t> nativeSilenceChangedCallback{nullptr};
+std::atomic<dartStreamDataCallback_t> nativeStreamDataCallback{nullptr};
+std::atomic<dartDeviceNotificationCallback_t> nativeDeviceNotificationCallback{nullptr};
 #ifdef __APPLE__
 extern "C" int setIosAudioSessionPreset(int) { return 0; }
 #endif
@@ -771,6 +786,422 @@ static void testLevel()
     CHECK(gEvents.empty(), "%zu silence events for a callback that is half loud", gEvents.size());
 }
 
+// setSecondsOfAudioToWriteBefore() is reached from Dart with any double:
+// a value that does not fit the frames of the buffer was cast out of range,
+// and asked for gigabytes. Run with ASAN_OPTIONS=max_allocation_size_mb, so
+// that an allocation of that kind fails the test.
+static void testSeconds()
+{
+    if (!openCapture(2))
+        return;
+    const float max = Capture::kMaxSecondsOfAudioToWriteBefore;
+    gCapture.setSecondsOfAudioToWriteBefore(1.5f);
+    CHECK(gCapture.secondsOfAudioToWriteBefore == 1.5f, "1.5 s: %f", gCapture.secondsOfAudioToWriteBefore);
+    const float ignored[] = {std::numeric_limits<float>::quiet_NaN(),
+                             std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity()};
+    for (const float value : ignored)
+    {
+        gCapture.setSecondsOfAudioToWriteBefore(value);
+        CHECK(gCapture.secondsOfAudioToWriteBefore == 1.5f, "%f changed the seconds to %f", value,
+              gCapture.secondsOfAudioToWriteBefore);
+    }
+    gCapture.setSecondsOfAudioToWriteBefore(-3.0f);
+    CHECK(gCapture.secondsOfAudioToWriteBefore == 0.0f, "-3 s: %f", gCapture.secondsOfAudioToWriteBefore);
+    const float huge[] = {100000.0f, 1e30f, std::numeric_limits<float>::max()};
+    for (const float value : huge)
+    {
+        gCapture.setSecondsOfAudioToWriteBefore(value);
+        CHECK(gCapture.secondsOfAudioToWriteBefore == max, "%g s: %f", value,
+              gCapture.secondsOfAudioToWriteBefore);
+    }
+    // The buffer of the maximum works: a recording keeps and writes with it.
+    gCapture.setSecondsOfAudioToWriteBefore(0.0f);
+    gCapture.dispose();
+}
+
+// What the test does to the recording before a callback of recordPhases().
+enum class Action
+{
+    stop,         // stopRecording(), and no more callbacks
+    pause,        // setPauseRecording(true)
+    resume,       // setPauseRecording(false)
+    sameSeconds,  // setSecondsOfAudioToWriteBefore() with the same value
+    detectionOff, // setSilenceDetection(false)
+    reopen,       // the device closed and opened again, as setLoopback() does
+};
+
+struct Phases
+{
+    int format = 0; // 0 WAV, 1 Ogg Opus
+    int channels = 2;
+    float secondsBefore = 5.0f;
+    std::vector<std::pair<bool, long>> runs; // loud or not, callbacks
+    std::vector<std::pair<long, Action>> actions;
+};
+
+// Records the runs of [p] with silence detection, the actions applied before
+// their callbacks. Gives the path of the file, the samples it must hold, and
+// the most the file grew by in one callback.
+static bool recordPhases(const Phases &p, std::string &path, std::vector<float> &expected, long &maxGrowth)
+{
+    if (!openCapture(p.channels))
+        return false;
+    path = gDirectory + (p.format == 1 ? "/recording_test_phases.opus" : "/recording_test_phases.wav");
+    std::remove(path.c_str());
+    gCapture.setSilenceThresholdDb(kThresholdDb);
+    gCapture.setSilenceDuration(0.0f);
+    gCapture.setSilenceDetection(true);
+    gCapture.setSecondsOfAudioToWriteBefore(p.secondsBefore);
+    if (gCapture.startRecording(path.c_str(), (RecordingFormat)p.format) != captureNoError)
+    {
+        CHECK(false, "the recording did not start");
+        return false;
+    }
+
+    std::vector<bool> loud;
+    for (const auto &run : p.runs)
+        loud.insert(loud.end(), run.second, run.first);
+    const long total = (long)loud.size();
+    std::vector<std::vector<float>> given;
+    std::vector<bool> paused(total, false), detecting(total, true), reopened(total, false);
+    bool isPaused = false, isDetecting = true;
+    long k = 0, end = total;
+    maxGrowth = 0;
+    auto fileSize = [&path]() {
+        struct stat info;
+        return stat(path.c_str(), &info) == 0 ? (long)info.st_size : 0L;
+    };
+    for (gCallback = 0; gCallback < total; gCallback++)
+    {
+        bool stop = false;
+        for (const auto &action : p.actions)
+        {
+            if (action.first != gCallback)
+                continue;
+            switch (action.second)
+            {
+            case Action::stop: stop = true; break;
+            case Action::pause: gCapture.setPauseRecording(true); isPaused = true; break;
+            case Action::resume: gCapture.setPauseRecording(false); isPaused = false; break;
+            case Action::sameSeconds: gCapture.setSecondsOfAudioToWriteBefore(p.secondsBefore); break;
+            case Action::detectionOff: gCapture.setSilenceDetection(false); isDetecting = false; break;
+            case Action::reopen:
+                CHECK(gCapture.reinitDevice() == captureNoError, "the device did not open again");
+                reopened[gCallback] = true;
+                break;
+            }
+        }
+        if (stop)
+        {
+            end = gCallback;
+            break;
+        }
+        paused[gCallback] = isPaused;
+        detecting[gCallback] = isDetecting;
+        std::vector<float> buffer((size_t)kFrames * p.channels);
+        for (auto &v : buffer)
+            v = sample(k++, loud[gCallback]);
+        given.push_back(buffer);
+        // What the callback writes. A pause, a stop or new seconds write
+        // what is owed on the thread that calls them.
+        const long before = fileSize();
+        data_callback(&gDevice, nullptr, buffer.data(), kFrames);
+        maxGrowth = std::max(maxGrowth, fileSize() - before);
+    }
+    gCapture.stopRecording();
+    gCapture.dispose();
+
+    // A callback is in a silence from the one that reported it to the one
+    // that reported the sound. A silence that ends gives its last seconds,
+    // up to the size of the buffer; the sound gives everything, except
+    // while paused. A silence that ends with no sound, because the detection
+    // is turned off or starts again with the device, gives nothing.
+    std::vector<bool> silent(end, false);
+    bool now = false;
+    size_t e = 0;
+    for (long c = 0; c < end; c++)
+    {
+        if (reopened[c])
+            now = false;
+        while (e < gEvents.size() && gEvents[e].callback <= c)
+            now = gEvents[e++].silent;
+        silent[c] = now && detecting[c];
+    }
+    const size_t capacity = (size_t)((double)gCapture.secondsOfAudioToWriteBefore * kRate) * p.channels;
+    expected.clear();
+    std::vector<float> quiet;
+    for (long c = 0; c < end; c++)
+    {
+        if (reopened[c] || !detecting[c])
+            quiet.clear();
+        if (silent[c])
+        {
+            if (!paused[c])
+                quiet.insert(quiet.end(), given[c].begin(), given[c].end());
+            continue;
+        }
+        if (!quiet.empty())
+        {
+            const size_t keep = std::min(quiet.size(), capacity);
+            if (!paused[c])
+                expected.insert(expected.end(), quiet.end() - keep, quiet.end());
+            quiet.clear();
+        }
+        if (!paused[c])
+            expected.insert(expected.end(), given[c].begin(), given[c].end());
+    }
+    return true;
+}
+
+static void checkPhases(const Phases &p, const char *what)
+{
+    std::string path;
+    std::vector<float> expected;
+    long maxGrowth = 0;
+    if (!recordPhases(p, path, expected, maxGrowth))
+        return;
+    if (p.format == 1)
+    {
+        const OpusFile file = readOpus(path, p.channels);
+        const long long frames = (long long)(expected.size() / p.channels);
+        CHECK(file.valid && file.frames == frames, "%s: plays %lld frames, %lld recorded", what, file.frames, frames);
+        return;
+    }
+    const std::vector<float> got = readWav(path);
+    size_t different = 0;
+    const size_t common = std::min(got.size(), expected.size());
+    while (different < common && std::memcmp(&got[different], &expected[different], 4) == 0)
+        different++;
+    CHECK(got.size() == expected.size() && different == common,
+          "%s: %zu frames in the file, %zu expected, first difference at frame %zu",
+          what, got.size() / p.channels, expected.size() / p.channels, different / p.channels);
+    // A callback writes its own frames and up to four callbacks' worth of
+    // the seconds kept; the rest of the bound is room for the buffering of
+    // the file. Written at once, 5 s of 2 channels are 1.9 MB.
+    const long bound = 5L * kFrames * p.channels * 4 + 256 * 1024;
+    CHECK(maxGrowth <= bound, "%s: the file grew by %ld bytes in one callback", what, maxGrowth);
+}
+
+static void testPreRoll()
+{
+    // 6 s of silence, more than the 5 s kept; 5 s are written in about 170
+    // callbacks of 10 ms.
+    const long soundAt = 606;
+    Phases p;
+    p.runs = {{true, 6}, {false, 600}, {true, 250}};
+    checkPhases(p, "5 s kept");
+
+    p.runs = {{true, 6}, {false, 600}, {true, 50}, {false, 100}, {true, 300}};
+    checkPhases(p, "a silence before the 5 s kept are written");
+
+    p.runs = {{true, 6}, {false, 600}, {true, 250}};
+    p.actions = {{soundAt + 50, Action::stop}};
+    checkPhases(p, "stopped before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::pause}, {soundAt + 60, Action::resume}};
+    checkPhases(p, "paused before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::sameSeconds}};
+    checkPhases(p, "the seconds set again before the 5 s kept are written");
+
+    p.actions = {{soundAt + 30, Action::detectionOff}};
+    checkPhases(p, "silence detection off before the 5 s kept are written");
+
+    // The same with a second silence going on, which is kept behind the
+    // seconds that are still being written.
+    p.runs = {{true, 6}, {false, 600}, {true, 20}, {false, 60}, {true, 400}};
+    p.actions = {{soundAt + 50, Action::detectionOff}};
+    checkPhases(p, "silence detection off in a silence, before the 5 s kept are written");
+
+    p.actions = {{soundAt + 50, Action::reopen}};
+    checkPhases(p, "the device opened again in a silence, before the 5 s kept are written");
+
+    p.actions = {{606 - 100, Action::detectionOff}};
+    checkPhases(p, "silence detection off in a silence, nothing left to write");
+
+    p.actions = {};
+    p.secondsBefore = 1000.0f; // the maximum: the 6 s of silence
+    checkPhases(p, "the most seconds");
+
+    p.secondsBefore = 5.0f;
+    p.format = 1;
+    p.channels = 1;
+    p.runs = {{true, 6}, {false, 600}, {true, 50}, {false, 100}, {true, 300}};
+    checkPhases(p, "Opus, a silence before the 5 s kept are written");
+}
+
+// The chunks the stream delivered, in order. Freed as Dart frees them.
+static std::vector<std::vector<unsigned char>> gChunks;
+
+static void onChunk(const unsigned char *data, const int length)
+{
+    gChunks.emplace_back(data, data + length);
+    std::free(const_cast<unsigned char *>(data));
+}
+
+// Gives [frames] frames of [channels] channels to the capture, in callbacks
+// of at most [per] frames, and adds them to [given]: the loud samples of
+// sample(), or a tone of 440 Hz for [tone] (Opus takes the DC away).
+static void feedFrames(std::vector<float> &given, int channels, long frames, long &k,
+                       long per = kFrames, bool tone = false)
+{
+    std::vector<float> buffer;
+    while (frames > 0)
+    {
+        const long n = std::min(frames, per);
+        buffer.resize((size_t)n * channels);
+        for (long f = 0; f < n; f++, k++)
+            for (int c = 0; c < channels; c++)
+                buffer[(size_t)f * channels + c] =
+                    tone ? 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * (float)k / kRate)
+                         : sample(k * channels + c, true);
+        given.insert(given.end(), buffer.begin(), buffer.end());
+        data_callback(&gDevice, nullptr, buffer.data(), (ma_uint32)n);
+        frames -= n;
+    }
+}
+
+// The samples of the PCM chunks delivered.
+static std::vector<float> streamed()
+{
+    std::vector<float> all;
+    for (const auto &chunk : gChunks)
+    {
+        const size_t n = chunk.size() / sizeof(float);
+        const size_t at = all.size();
+        all.resize(at + n);
+        std::memcpy(all.data() + at, chunk.data(), n * sizeof(float));
+    }
+    return all;
+}
+
+static void testTail()
+{
+    const size_t chunkFrames = 2048; // STREAM_BUFFER_SIZE of src/capture.cpp
+    for (const int channels : {1, 2})
+    {
+        if (!openCapture(channels))
+            return;
+        nativeStreamDataCallback = onChunk;
+        const size_t frameBytes = sizeof(float) * channels;
+        std::vector<float> given;
+        long k = 0;
+
+        // Three chunks and 1312 frames, which come when the streaming stops.
+        gChunks.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 3 * (long)chunkFrames + 1312, k);
+        CHECK(gChunks.size() == 3, "%d ch: %zu chunks before the stop, not 3", channels, gChunks.size());
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 4, "%d ch: %zu chunks after the stop, not 4", channels, gChunks.size());
+        for (size_t i = 0; i < gChunks.size(); i++)
+            CHECK(gChunks[i].size() == (i < 3 ? chunkFrames : 1312) * frameBytes,
+                  "%d ch: chunk %zu has %zu bytes", channels, i, gChunks[i].size());
+        CHECK(streamed() == given, "%d ch: the chunks do not hold the frames given", channels);
+
+        // A whole number of chunks: the stop sends no empty one.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 2 * (long)chunkFrames, k, 1024);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 2, "%d ch: %zu chunks for two chunks of frames", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: whole chunks: the frames differ", channels);
+
+        // Started again while streaming: the rest of the first stream comes
+        // before the chunks of the second.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 1000, k);
+        gCapture.startStreamingData(streamingFormatPcm);
+        CHECK(gChunks.size() == 1 && gChunks[0].size() == 1000 * frameBytes,
+              "%d ch: started again: %zu chunks, not the 1000 frames of the first stream", channels, gChunks.size());
+        feedFrames(given, channels, (long)chunkFrames, k);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 2 && gChunks[1].size() == chunkFrames * frameBytes,
+              "%d ch: started again: %zu chunks at the end, not 2", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: started again: the frames differ", channels);
+
+        // The device opened again, as setLoopback() does: the stream goes on
+        // with it, and no chunk is cut short.
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatPcm);
+        feedFrames(given, channels, 1000, k);
+        gCapture.setLoopback(true);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%d ch: the device did not open again", channels);
+        CHECK(gChunks.empty(), "%d ch: %zu chunks sent when the device was opened again", channels, gChunks.size());
+        CHECK(gCapture.isStreamingData, "%d ch: the streaming ended when the device was opened again", channels);
+        feedFrames(given, channels, (long)chunkFrames - 1000, k);
+        gCapture.setLoopback(false);
+        CHECK(gCapture.reinitDevice() == captureNoError, "%d ch: the device did not open a third time", channels);
+        gCapture.stopStreamingData();
+        CHECK(gChunks.size() == 1 && gChunks[0].size() == chunkFrames * frameBytes,
+              "%d ch: device opened again: %zu chunks, not one whole one", channels, gChunks.size());
+        CHECK(streamed() == given, "%d ch: device opened again: the frames differ", channels);
+
+        // Opus: packets of 20 ms; the last ones come when the streaming
+        // stops, with as much silence after the audio as the encoder is late,
+        // so that a decoder gives the end of it.
+        OpusEncoderPipeline probe;
+        CHECK(probe.init(ma_format_f32, channels, kRate) == captureNoError, "%d ch: no Opus encoder", channels);
+        const long lookahead = probe.lookahead();
+        const long packetFrames = 960;
+        const long fed = 7 * kFrames;
+        gChunks.clear();
+        given.clear();
+        gCapture.startStreamingData(streamingFormatOpus);
+        feedFrames(given, channels, fed, k, kFrames, true);
+        CHECK((long)gChunks.size() == fed / packetFrames, "%d ch: %zu Opus packets before the stop", channels,
+              gChunks.size());
+        gCapture.stopStreamingData();
+        const long packets = (fed + lookahead + packetFrames - 1) / packetFrames;
+        CHECK((long)gChunks.size() == packets, "%d ch: %zu Opus packets after the stop, not %ld (lookahead %ld)",
+              channels, gChunks.size(), packets, lookahead);
+        int error = 0;
+        OpusDecoder *decoder = opus_decoder_create(kRate, channels, &error);
+        CHECK(decoder != nullptr, "%d ch: no Opus decoder", channels);
+        std::vector<float> decoded;
+        std::vector<float> frame((size_t)5760 * channels);
+        bool valid = decoder != nullptr;
+        for (const auto &chunk : gChunks)
+        {
+            if (chunk.size() < 5)
+            {
+                valid = false;
+                continue;
+            }
+            const uint32_t length = chunk[0] | (chunk[1] << 8) | (chunk[2] << 16) | ((uint32_t)chunk[3] << 24);
+            const int n = length + 4 == chunk.size() && decoder != nullptr
+                              ? opus_decode_float(decoder, chunk.data() + 4, (opus_int32)length, frame.data(), 5760, 0)
+                              : -1;
+            if (n != packetFrames)
+            {
+                valid = false;
+                continue;
+            }
+            for (int i = 0; i < n; i++)
+                decoded.push_back(frame[(size_t)i * channels]);
+        }
+        if (decoder != nullptr)
+            opus_decoder_destroy(decoder);
+        CHECK(valid, "%d ch: an Opus packet without its length, or one that does not decode to 20 ms", channels);
+        // The last 10 ms of the tone, where a decoder gives them.
+        double energy = 0;
+        long counted = 0;
+        for (long i = lookahead + fed - kFrames; i < lookahead + fed && i < (long)decoded.size(); i++, counted++)
+            energy += (double)decoded[(size_t)i] * decoded[(size_t)i];
+        CHECK(counted == kFrames && std::sqrt(energy / kFrames) > 0.1,
+              "%d ch: the end of the tone is not in the Opus stream (%ld frames, RMS %.3f)", channels, counted,
+              counted > 0 ? std::sqrt(energy / counted) : 0.0);
+
+        gCapture.dispose();
+        nativeStreamDataCallback = nullptr;
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
@@ -793,6 +1224,9 @@ int main(int argc, char **argv)
         {"device", testDevice},
         {"silence", testSilence},
         {"level", testLevel},
+        {"seconds", testSeconds},
+        {"preroll", testPreRoll},
+        {"tail", testTail},
     };
     const char *only = argc > 2 ? argv[2] : nullptr;
     bool ran = false;

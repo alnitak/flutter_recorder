@@ -1,7 +1,7 @@
 ---
 name: flutter-recorder-streaming
-version: 1
-description: Teaches how to stream real-time audio data (PCM samples or Opus packets), convert sample formats with AudioDataContainer, handle the zero-copy buffer reuse constraint, and stream audio to network backends or speech-to-text models. Use when the user asks to stream microphone data, send audio over WebSockets/WebRTC, process raw PCM bytes, encode live Opus packets, or convert audio formats.
+version: 2
+description: Teaches how to stream real-time audio data (PCM samples or Opus packets), convert sample formats with AudioDataContainer, know what each event holds and how a stream ends, and stream audio to network backends or speech-to-text models. Use when the user asks to stream microphone data, send audio over WebSockets/WebRTC, process raw PCM bytes, encode live Opus packets, or convert audio formats.
 ---
 
 # flutter_recorder audio streaming
@@ -29,11 +29,11 @@ Future<void> startStreaming() async {
 
   // 1. Listen to incoming audio data
   _audioSubscription = recorder.uint8ListStream.listen((AudioDataContainer data) {
-    // IMPORTANT: Make a copy if buffering or processing asynchronously!
-    final Uint8List frameCopy = Uint8List.fromList(data.rawData);
+    // Each event is a copy of its own: keep it or send it as it is.
+    final Uint8List frame = data.rawData;
 
-    // Send frameCopy over WebSocket or process it:
-    // webSocket.add(frameCopy);
+    // Send frame over WebSocket or process it:
+    // webSocket.add(frame);
   });
 
   // 2. Start streaming PCM samples
@@ -43,6 +43,9 @@ Future<void> startStreaming() async {
 Future<void> stopStreaming() async {
   final recorder = Recorder.instance;
   recorder.stopStreamingData();
+  // The end of the stream comes as a last event, after the call returns:
+  // cancelling at once would miss it.
+  await Future<void>.delayed(const Duration(milliseconds: 100));
   await _audioSubscription?.cancel();
   recorder.stop();
 }
@@ -92,17 +95,14 @@ recorder.uint8ListStream.listen((AudioDataContainer data) {
 
 *Tip: For maximum performance, initialize `Recorder.instance.init(format: ...)` directly with your target format to avoid costly per-frame conversions in Dart.*
 
-## CRITICAL: Buffer Memory Reuse Rule
+## What each event holds
 
-> [!CAUTION]
-> Audio data must be processed as it is received. To optimize performance and avoid high GC overhead, the native backend reuses the same memory buffer for successive stream events.
->
-> If you store frames in a list, queue them, or use reactive operators like `RxDart.bufferTime()`, **all items in your list will point to the same overwritten buffer**.
->
-> **Solution**: Always clone the buffer when retaining or delegating asynchronously:
-> ```dart
-> final safeCopy = Uint8List.fromList(data.rawData);
-> ```
+- **Its own copy of the audio.** Events can be kept, queued or buffered (for example with `RxDart.bufferTime()`) without copying them.
+- **PCM:** 2048 frames in the format and channels given to `init()`, interleaved. Only the last event of a stream is shorter.
+- **Opus:** one 20 ms packet at 48 kHz, after its 4-byte little-endian length.
+- **The end of a stream** comes when `stopStreamingData()` is called, or when `startStreamingData()` starts a new stream in its place: what is left is sent as a last event (a shorter PCM chunk; for Opus the last packets, padded with silence), before any event of the new stream. It arrives after the call returns.
+- `deinit()` without `stopStreamingData()` first drops what is left.
+- `setLoopback()` does not end the stream.
 
 ## Streaming to Speech-to-Text / AI APIs (e.g. Gemini Live, Whisper)
 
@@ -120,9 +120,8 @@ void setupSpeechStreaming(WebSocketChannel channel) {
   Recorder.instance.start();
 
   Recorder.instance.uint8ListStream.listen((data) {
-    // Clone before sending to network sink
-    final payload = Uint8List.fromList(data.rawData);
-    channel.sink.add(payload);
+    // Each event is its own copy: send it as it is.
+    channel.sink.add(data.rawData);
   });
 
   Recorder.instance.startStreamingData(format: StreamingFormat.pcm);
@@ -133,7 +132,7 @@ void setupSpeechStreaming(WebSocketChannel channel) {
 
 - `Stream<AudioDataContainer> get uint8ListStream`: Broadcast stream of audio data packets.
 - `void startStreamingData({StreamingFormat format = StreamingFormat.pcm})`: Begins streaming captured microphone data to `uint8ListStream`.
-- `void stopStreamingData()`: Pauses emission to `uint8ListStream`.
+- `void stopStreamingData()`: Ends the stream. What is left (less than one event) comes as a last event: a shorter PCM chunk, or the last Opus packets, padded with silence.
 
 ## Traps & Gotchas
 

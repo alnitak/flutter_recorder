@@ -16,6 +16,77 @@ String _function(String source, String start) {
   return source.substring(from, to);
 }
 
+/// Builds test/cpp/recording_test.cpp with [optimization] (the optimization
+/// and the sanitizer flags) in a new temporary folder, and gives the folder.
+/// At most four compilers run at a time.
+Future<String> _buildRecordingTest(List<String> optimization) async {
+  final temp = (await Directory.systemTemp.createTemp(
+    'flutter_recorder_recording_test_',
+  )).path;
+  final sanitizers = optimization
+      .where((f) => f.startsWith('-fsanitize') || f.startsWith('-fno-sanitize'))
+      .toList();
+  final flags = [
+    '-std=c++17',
+    ...optimization,
+    '-DMA_ENABLE_ONLY_SPECIFIC_BACKENDS',
+    '-DMA_ENABLE_NULL',
+    '-Isrc',
+    '-Isrc/pffft',
+    '-Imacos/include',
+  ];
+  const sources = {
+    'recording_test': 'test/cpp/recording_test.cpp',
+    'capture': 'src/capture.cpp',
+    'analyzer': 'src/analyzer.cpp',
+    'opus_ogg_writer': 'src/opus_ogg_writer.cpp',
+    'opus_encoder_pipeline': 'src/opus_encoder_pipeline.cpp',
+    'filters': 'src/filters/filters.cpp',
+    'autogain': 'src/filters/autogain.cpp',
+    'echo_cancellation': 'src/filters/echo_cancellation.cpp',
+  };
+  final jobs = <(String, List<String>)>[
+    (
+      'cc',
+      [
+        '-std=gnu99',
+        '-O1',
+        '-c',
+        '-Isrc/pffft',
+        'src/pffft/pffft.c',
+        '-o',
+        '$temp/pffft.o',
+      ],
+    ),
+    for (final MapEntry(key: name, value: source) in sources.entries)
+      ('c++', [...flags, '-c', source, '-o', '$temp/$name.o']),
+  ];
+  var next = 0;
+  Future<void> worker() async {
+    while (next < jobs.length) {
+      final (tool, arguments) = jobs[next++];
+      final result = await _run(tool, arguments);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 4; i++) worker()]);
+  final linked = await _run('c++', [
+    '-pthread',
+    ...sanitizers,
+    '$temp/pffft.o',
+    for (final name in sources.keys) '$temp/$name.o',
+    '-Lmacos/libs',
+    '-lfr_ogg',
+    '-lfr_opus',
+    '-lfr_speexdsp',
+    '-o',
+    '$temp/recording_test',
+  ]);
+  expect(linked.exitCode, 0, reason: '${linked.stderr}');
+  return temp;
+}
+
 void main() {
   // test/cpp/circular_buffer_test.cpp: the buffer that keeps the audio of a
   // silence, the last seconds of which are written when a sound starts.
@@ -58,78 +129,49 @@ void main() {
   // test/cpp/recording_test.cpp plays the audio thread: it calls the audio
   // callback with a known signal during a recording, and reads the file
   // back. No audio hardware: miniaudio is built with its null backend alone.
+  // With the sanitizers a write outside a buffer stops the test, and an
+  // allocation of more than 256 MB too.
   test('recording_test.cpp passes', () async {
     if (!Platform.isMacOS) {
       markTestSkipped('built against the Ogg and Opus libraries in macos/libs');
       return;
     }
-    final tempDirectory = await Directory.systemTemp.createTemp(
-      'flutter_recorder_recording_test_',
-    );
-    addTearDown(() => tempDirectory.delete(recursive: true));
-    final temp = tempDirectory.path;
-    // A write outside a buffer stops the test.
-    const sanitizers = [
-      '-fsanitize=address,undefined',
-      '-fno-sanitize-recover=undefined',
-    ];
-    const flags = [
-      '-std=c++17',
+    final temp = await _buildRecordingTest(const [
       '-O1',
       '-g',
-      ...sanitizers,
-      '-DMA_ENABLE_ONLY_SPECIFIC_BACKENDS',
-      '-DMA_ENABLE_NULL',
-      '-Isrc',
-      '-Isrc/pffft',
-      '-Imacos/include',
-    ];
-    const sources = {
-      'recording_test': 'test/cpp/recording_test.cpp',
-      'capture': 'src/capture.cpp',
-      'analyzer': 'src/analyzer.cpp',
-      'opus_ogg_writer': 'src/opus_ogg_writer.cpp',
-      'opus_encoder_pipeline': 'src/opus_encoder_pipeline.cpp',
-      'filters': 'src/filters/filters.cpp',
-      'autogain': 'src/filters/autogain.cpp',
-      'echo_cancellation': 'src/filters/echo_cancellation.cpp',
-    };
-    final compiled = await Future.wait([
-      _run('cc', [
-        '-std=gnu99',
-        '-O1',
-        '-c',
-        '-Isrc/pffft',
-        'src/pffft/pffft.c',
-        '-o',
-        '$temp/pffft.o',
-      ]),
-      for (final MapEntry(key: name, value: source) in sources.entries)
-        _run('c++', [...flags, '-c', source, '-o', '$temp/$name.o']),
+      '-fsanitize=address,undefined',
+      '-fno-sanitize-recover=undefined',
     ]);
-    for (final result in compiled) {
-      expect(result.exitCode, 0, reason: '${result.stderr}');
-    }
-    final linked = await _run('c++', [
-      '-pthread',
-      ...sanitizers,
-      '$temp/pffft.o',
-      for (final name in sources.keys) '$temp/$name.o',
-      '-Lmacos/libs',
-      '-lfr_ogg',
-      '-lfr_opus',
-      '-lfr_speexdsp',
-      '-o',
-      '$temp/recording_test',
-    ]);
-    expect(linked.exitCode, 0, reason: '${linked.stderr}');
-
+    addTearDown(() => Directory(temp).delete(recursive: true));
     final result = await Process.run(
       '$temp/recording_test',
       [temp],
       // The test does not free what the plugin keeps for its lifetime.
-      environment: const {'ASAN_OPTIONS': 'detect_leaks=0'},
+      environment: const {
+        'ASAN_OPTIONS': 'detect_leaks=0 max_allocation_size_mb=256',
+      },
     );
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  // The check for a NaN or an infinity is a std::isfinite, which
+  // -ffast-math alone removes: the Android build keeps it with
+  // -fno-finite-math-only.
+  test('recording_test.cpp seconds, with the flags of Android', () async {
+    if (!Platform.isMacOS) {
+      markTestSkipped('built against the Ogg and Opus libraries in macos/libs');
+      return;
+    }
+    final temp = await _buildRecordingTest(const [
+      '-O3',
+      '-DNDEBUG',
+      '-ffast-math',
+      '-fno-finite-math-only',
+      '-fsanitize=undefined',
+      '-fno-sanitize-recover=undefined',
+    ]);
+    addTearDown(() => Directory(temp).delete(recursive: true));
+    final result = await Process.run('$temp/recording_test', [temp, 'seconds']);
     expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
   }, timeout: const Timeout(Duration(minutes: 5)));
 
@@ -150,35 +192,47 @@ void main() {
       expect('wav.write('.allMatches(capture), hasLength(1));
       expect('opusWriter.write('.allMatches(capture), hasLength(1));
 
+      // The audio kept from before a sound, and what the callback records.
       expect(
-        _function(capture, 'void detectSilence('),
-        contains('writeRecording(userData, data.data()'),
+        _function(capture, 'static void writeOwedAudio('),
+        contains('writeRecording(userData, pre_roll_scratch.data()'),
       );
       expect(
         'writeRecording(userData, captured, frameCount)'.allMatches(
           _function(capture, 'void data_callback('),
         ),
-        hasLength(2),
+        hasLength(1),
       );
     });
 
     test('the audio kept from before a sound has every channel', () {
+      final callback = _function(capture, 'void data_callback(');
       expect(
-        _function(capture, 'void data_callback('),
+        callback,
         contains(
           RegExp(
-            r'circularBuffer->push\(\s*capturedFloat,'
-            r'\s*frameCount \* userData->deviceConfig\.capture\.channels\);',
+            r'const size_t samples =\s*'
+            r'\(size_t\)frameCount \* userData->deviceConfig\.capture\.channels;',
           ),
         ),
       );
-      // Sized in whole frames, so that what is dropped is whole frames.
+      expect(
+        'circularBuffer->push(capturedFloat, (unsigned int)samples);'
+            .allMatches(callback),
+        hasLength(2),
+      );
+      // Sized in whole frames, so that what is dropped is whole frames, and
+      // written out a block of whole frames at a time.
       final sized = _function(
         capture,
         'void Capture::setSecondsOfAudioToWriteBefore(',
       );
-      expect(sized, contains('secondsOfAudioToWriteBefore > 0'));
-      expect(sized, contains('frames * deviceConfig.capture.channels'));
+      expect(
+        sized,
+        contains('const size_t channels = deviceConfig.capture.channels;'),
+      );
+      expect(sized, contains('(unsigned int)(frames * channels)'));
+      expect(sized, contains('kPreRollScratchFrames * channels'));
     });
 
     // Dart runs its callback after the native call has returned, when a
@@ -193,7 +247,10 @@ void main() {
           ),
         ),
       );
-      expect(capture, isNot(contains('nativeSilenceChangedCallback(&')));
+      expect(
+        _function(capture, 'static void reportSilence('),
+        contains('onSilence(isSilent, energy_db.load());'),
+      );
       expect(
         File(
           'lib/src/bindings/flutter_recorder_bindings_generated.dart',
@@ -226,10 +283,10 @@ void main() {
     // the listener: it is not told that one ended.
     test('only a silence that was reported is reported as ended', () {
       final detect = _function(capture, 'void detectSilence(');
-      expect('nativeSilenceChangedCallback('.allMatches(detect), hasLength(2));
-      expect(detect, contains('nativeSilenceChangedCallback(true,'));
+      expect('reportSilence('.allMatches(detect), hasLength(2));
+      expect(detect, contains('reportSilence(true);'));
       expect(
-        detect.indexOf('nativeSilenceChangedCallback(false,'),
+        detect.indexOf('reportSilence(false);'),
         greaterThan(detect.indexOf('if (wasReported) {')),
       );
     });

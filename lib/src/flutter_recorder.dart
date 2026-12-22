@@ -132,13 +132,21 @@ interface class Recorder {
   ///
   /// The streaming must be enabled calling [startStreamingData].
   ///
-  /// **NOTE**: Audio data must be processed as it is received. To optimize
-  /// performance, the same memory is used to store data for all incoming
-  /// streams, meaning the data will be overwritten. Therefore, you must copy
-  /// the data if you need to populate a buffer. For example, when using
-  /// **RxDart.bufferTime**, it will fill a **List** of `AudioDataContainer`
-  /// objects, but when you attempt to read them, you will find that all
-  /// the items contain the same data.
+  /// Each event carries its own copy of the audio, so the containers can be
+  /// kept, for example in a list filled by **RxDart.bufferTime**.
+  ///
+  /// With [StreamingFormat.pcm] each event holds 2048 frames in the format
+  /// and channels given to [init]. With [StreamingFormat.opus] each event is
+  /// one Opus packet of 20 ms, prefixed with its length (see
+  /// [startStreamingData]).
+  ///
+  /// The end of a stream is delivered: when [stopStreamingData] is called, or
+  /// [startStreamingData] starts another stream in its place, what is left
+  /// comes as a last event, a shorter PCM chunk or the last Opus packets
+  /// padded with silence, before any event of the new stream. It arrives
+  /// after the call returns, also when [deinit] follows [stopStreamingData]
+  /// at once. [deinit] without [stopStreamingData] first drops it.
+  /// [setLoopback] does not end the stream.
   Stream<AudioDataContainer> get uint8ListStream =>
       _recorder.impl.uint8ListStream;
 
@@ -197,7 +205,9 @@ interface class Recorder {
   /// silence.
   ///
   /// [secondsOfAudioToWriteBefore] seconds of audio to write occurred before
-  /// starting recording againg after silence. Default to 0 seconds.
+  /// starting recording againg after silence. Default to 0 seconds. At most
+  /// 60 seconds: a larger value keeps 60, a negative one keeps nothing, and
+  /// NaN or an infinite value is ignored.
   /// ```text
   /// |*** silence ***|******** recording *********|
   ///                 ^ start of recording
@@ -361,6 +371,9 @@ interface class Recorder {
   }
 
   /// Stop streaming data.
+  ///
+  /// The audio not yet sent (less than one event) comes on [uint8ListStream]
+  /// as a last event, after this call returns.
   void stopStreamingData() {
     if (!_isInitialized) {
       _log.warning(() => 'stopStreamingData(): recorder is not initialized.');

@@ -45,3 +45,80 @@ jobs:
     - name: Block merge if checks fail
       if: ${{ failure() }}
       run: echo "Checks failed, cannot merge." && exit 1
+
+  # `flutter test` builds the plugin through its build hook, and the C++
+  # harnesses of test/cpp/ with the host compiler. No test opens an audio
+  # device: the harnesses use miniaudio's null backend.
+  test-macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+
+    - name: Check pub dependencies
+      run: flutter pub get
+
+    # Most harnesses link the Xiph libraries of macos/libs; leaks --atExit
+    # checks the lifecycle cycles.
+    - name: Run the tests
+      run: flutter test --concurrency=2
+
+  test-linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install the build dependencies
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev clang pkg-config
+
+    # ThreadSanitizer cannot map its shadow memory with the address space
+    # randomization of recent kernels.
+    - name: Let ThreadSanitizer run
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+
+    - name: Check pub dependencies
+      run: flutter pub get
+
+    # The harnesses link the prebuilt Xiph libraries of linux/libs (x86-64),
+    # and run under LeakSanitizer in their AddressSanitizer builds.
+    - name: Run the tests
+      run: flutter test --concurrency=2
+
+  test-windows:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+
+    - name: Check pub dependencies
+      run: flutter pub get
+
+    # The harnesses do not build on Windows; the plugin does, with MSVC and
+    # the bundled x64 DLLs, which windows_native_loading_test.dart loads.
+    - name: Run the tests
+      run: flutter test --concurrency=2

@@ -2,6 +2,7 @@
 // ignore_for_file: avoid_positional_boolean_parameters, public_member_api_docs
 
 import 'dart:ffi' as ffi;
+import 'dart:isolate' show RawReceivePort;
 import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
 
@@ -80,6 +81,34 @@ class RecorderFfi extends RecorderImpl {
     ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
     int waveSamples,
     ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
+    int fftSamples, {
+    required bool deliver,
+  }) {
+    // The packet is a block of its own (see dartVisualizationCallback_t in
+    // src/enums.h): this callback runs after the native call has returned,
+    // when the analyzer may have been stopped. Copy it, then free it.
+    try {
+      if (deliver) {
+        _deliverVisualizationPacket(
+          channelCount,
+          waveDataPerChannel,
+          waveSamples,
+          fftDataPerChannel,
+          fftSamples,
+        );
+      }
+    } finally {
+      if (waveDataPerChannel != ffi.nullptr) {
+        bindings.flutter_recorder_nativeFree(waveDataPerChannel.cast());
+      }
+    }
+  }
+
+  void _deliverVisualizationPacket(
+    int channelCount,
+    ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
+    int waveSamples,
+    ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
     int fftSamples,
   ) {
     final waveList = <Float32List>[];
@@ -136,18 +165,43 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   void disposeNativeCallables() {
+    // Native threads may call the callables until their registration is
+    // retired (a device notification can come at any time): retire it first.
+    _retireDartCallbacks();
     if (_lifecycleToken != null) {
       _isolateFinalizer.detach(_lifecycleToken!);
       _lifecycleToken = null;
     }
-    nativeSilenceChangedCallable?.close();
+    _closeAfterQueuedCalls([
+      ?nativeSilenceChangedCallable,
+      ?nativeStreamDataCallable,
+      ?nativeVisualizationCallable,
+      ?nativeDeviceNotificationCallable,
+    ]);
     nativeSilenceChangedCallable = null;
-    nativeStreamDataCallable?.close();
     nativeStreamDataCallable = null;
-    nativeVisualizationCallable?.close();
     nativeVisualizationCallable = null;
-    nativeDeviceNotificationCallable?.close();
     nativeDeviceNotificationCallable = null;
+  }
+
+  /// Closes [callables], which native code no longer calls, once the calls it
+  /// has already made have run.
+  ///
+  /// Each call waits as a message to this isolate, and closing its callable
+  /// drops it: with it goes the end of a stream, and the memory of every
+  /// chunk and packet, which only the Dart callback frees. The message sent
+  /// here is behind them.
+  void _closeAfterQueuedCalls(List<ffi.NativeCallable<Function>> callables) {
+    if (callables.isEmpty) return;
+    final port = RawReceivePort();
+    port
+      ..handler = (Object? _) {
+        port.close();
+        for (final callable in callables) {
+          callable.close();
+        }
+      }
+      ..sendPort.send(null);
   }
 
   @override
@@ -155,14 +209,37 @@ class RecorderFfi extends RecorderImpl {
     bindings.flutter_recorder_clearDartCallbackRegistrations();
   }
 
+  /// Retires the registration of this isolate's callables, if it has one.
+  /// With an engine id only this engine's registration is retired: another
+  /// engine may own the recorder by now.
+  void _retireDartCallbacks() {
+    if (_lifecycleToken == null) return;
+    final engineId = currentEngineId;
+    if (engineId == -1) {
+      bindings.flutter_recorder_clearDartCallbackRegistrations();
+    } else {
+      bindings.flutter_recorder_clearDartCallbackRegistrationsForEngine(
+        engineId,
+      );
+    }
+  }
+
   @override
   Future<void> setDartEventCallbacks() async {
     disposeNativeCallables();
 
+    // The registration made here. Its calls still queued when it is retired
+    // run after: the audio of a stream is delivered, everything else is
+    // dropped.
+    final registration = _IsolateLifecycleToken();
+    bool isLive() => identical(_lifecycleToken, registration);
+
     nativeSilenceChangedCallable =
         ffi.NativeCallable<
           bindings.dartSilenceChangedCallback_tFunction
-        >.listener(_silenceChangedCallback);
+        >.listener((bool isSilent, double energyDb) {
+          if (isLive()) _silenceChangedCallback(isSilent, energyDb);
+        });
 
     nativeStreamDataCallable =
         ffi.NativeCallable<bindings.dartStreamDataCallback_tFunction>.listener(
@@ -172,12 +249,29 @@ class RecorderFfi extends RecorderImpl {
     nativeVisualizationCallable =
         ffi.NativeCallable<
           bindings.dartVisualizationCallback_tFunction
-        >.listener(_visualizationDataCallback);
+        >.listener((
+          int channelCount,
+          ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
+          int waveSamples,
+          ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
+          int fftSamples,
+        ) {
+          _visualizationDataCallback(
+            channelCount,
+            waveDataPerChannel,
+            waveSamples,
+            fftDataPerChannel,
+            fftSamples,
+            deliver: isLive(),
+          );
+        });
 
     nativeDeviceNotificationCallable =
         ffi.NativeCallable<
           bindings.dartDeviceNotificationCallback_tFunction
-        >.listener(_deviceNotificationCallback);
+        >.listener((int eventType) {
+          if (isLive()) _deviceNotificationCallback(eventType);
+        });
 
     bindings.flutter_recorder_setDartEventCallbackForEngine(
       nativeSilenceChangedCallable!.nativeFunction,
@@ -193,11 +287,11 @@ class RecorderFfi extends RecorderImpl {
       currentEngineId,
     );
 
-    _lifecycleToken = _IsolateLifecycleToken();
+    _lifecycleToken = registration;
     _isolateFinalizer.attach(
-      _lifecycleToken!,
+      registration,
       ffi.Pointer.fromAddress(currentEngineId),
-      detach: _lifecycleToken,
+      detach: registration,
     );
   }
 
@@ -241,57 +335,43 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   List<CaptureDevice> listCaptureDevices() {
-    final ret = <CaptureDevice>[];
-    final ffi.Pointer<ffi.Pointer<ffi.Char>> deviceNames = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Char>>>() * 255,
-    );
-    final ffi.Pointer<ffi.Pointer<ffi.Int>> deviceIds = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Int>>>() * 50,
-    );
-    final ffi.Pointer<ffi.Pointer<ffi.Int>> deviceIsDefault = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Int>>>() * 50,
-    );
-    final ffi.Pointer<ffi.Int> nDevices = calloc();
+    return using((Arena arena) {
+      final deviceNames = arena<ffi.Pointer<ffi.Char>>(maxCaptureDevices);
+      final deviceIds = arena<ffi.Pointer<ffi.Int>>(maxCaptureDevices);
+      final deviceIsDefault = arena<ffi.Pointer<ffi.Int>>(maxCaptureDevices);
+      final nDevices = arena<ffi.Int>();
 
-    bindings.flutter_recorder_listCaptureDevices(
-      deviceNames,
-      deviceIds,
-      deviceIsDefault,
-      nDevices,
-    );
+      bindings.flutter_recorder_listCaptureDevices(
+        deviceNames,
+        deviceIds,
+        deviceIsDefault,
+        nDevices,
+        maxCaptureDevices,
+      );
 
-    final ndev = nDevices.value;
-    for (var i = 0; i < ndev; i++) {
-      var s = 'no name';
-      final s1 = (deviceNames + i).value;
-      if (s1 != ffi.nullptr) {
-        s = s1.cast<Utf8>().toDartString();
+      final ret = <CaptureDevice>[];
+      final ndev = nDevices.value;
+      for (var i = 0; i < ndev; i++) {
+        final name = deviceNames[i];
+        ret.add(
+          CaptureDevice(
+            name == ffi.nullptr ? 'no name' : name.cast<Utf8>().toDartString(),
+            deviceIsDefault[i].value == 1,
+            deviceIds[i].value,
+          ),
+        );
       }
-      final id1 = (deviceIds + i).value;
-      final id = id1.value;
-      final n1 = (deviceIsDefault + i).value;
-      final n = n1.value;
-      ret.add(CaptureDevice(s, n == 1, id));
-    }
 
-    // Free allocated memory is done in C.
-    // This work on all platforms but not on win.
-    // for (int i = 0; i < ndev; i++) {
-    //   calloc.free(devices.elementAt(i).value.ref.name);
-    //   calloc.free(devices.elementAt(i).value);
-    // }
-    bindings.flutter_recorder_freeListCaptureDevices(
-      deviceNames,
-      deviceIds,
-      deviceIsDefault,
-      ndev,
-    );
-
-    calloc
-      ..free(deviceNames)
-      ..free(deviceIds)
-      ..free(nDevices);
-    return ret;
+      // The entries were allocated by the native side, which frees them; the
+      // arrays are the arena's.
+      bindings.flutter_recorder_freeListCaptureDevices(
+        deviceNames,
+        deviceIds,
+        deviceIsDefault,
+        ndev,
+      );
+      return ret;
+    });
   }
 
   @override
@@ -491,9 +571,13 @@ class RecorderFfi extends RecorderImpl {
       throw RecorderInvalidFileNameException(errorDescription);
     }
 
-    final error = bindings.flutter_recorder_startRecording(
-      path.toNativeUtf8().cast(),
-      format.value,
+    // The native side has opened the file when the call returns, and keeps
+    // nothing of the string.
+    final error = using(
+      (Arena arena) => bindings.flutter_recorder_startRecording(
+        path.toNativeUtf8(allocator: arena).cast(),
+        format.value,
+      ),
     );
     if (CaptureErrors.fromValue(error) != CaptureErrors.captureNoError) {
       throw RecorderCppException.fromRecorderError(
@@ -591,26 +675,26 @@ class RecorderFfi extends RecorderImpl {
 
   @override
   List<String> getFilterParamNames(RecorderFilterType filterType) {
-    final ffi.Pointer<ffi.Pointer<ffi.Char>> names = calloc(
-      ffi.sizeOf<ffi.Pointer<ffi.Pointer<ffi.Char>>>() * 30,
-    );
-    final ffi.Pointer<ffi.Int> paramsCount = calloc(ffi.sizeOf<ffi.Int>());
-    bindings.flutter_recorder_getFilterParamNames(
-      filterType.value,
-      names,
-      paramsCount,
-    );
-    final List<String> ret = [];
-    for (var i = 0; i < paramsCount.value; i++) {
-      final s1 = (names + i).value;
-      final s = s1.cast<Utf8>().toDartString();
-      ret.add(s);
-      bindings.flutter_recorder_nativeFree(s1.cast<ffi.Void>());
-    }
-    calloc
-      ..free(names)
-      ..free(paramsCount);
-    return ret;
+    return using((Arena arena) {
+      final capacity = filterType.numParameters;
+      final names = arena<ffi.Pointer<ffi.Char>>(capacity);
+      final paramsCount = arena<ffi.Int>();
+      bindings.flutter_recorder_getFilterParamNames(
+        filterType.value,
+        names,
+        paramsCount,
+        capacity,
+      );
+      final ret = <String>[];
+      for (var i = 0; i < paramsCount.value; i++) {
+        final name = names[i];
+        ret.add(name.cast<Utf8>().toDartString());
+        // Each name was allocated by the native side; the array is the
+        // arena's.
+        bindings.flutter_recorder_nativeFree(name.cast<ffi.Void>());
+      }
+      return ret;
+    });
   }
 
   @override

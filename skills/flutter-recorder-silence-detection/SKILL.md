@@ -1,6 +1,6 @@
 ---
 name: flutter-recorder-silence-detection
-version: 1
+version: 2
 description: Teaches how to configure automated silence detection, voice activity detection (VAD), silence thresholds in dB, duration triggers, pre-roll buffer retention, and silence event streams. Use when the user asks to detect silence, pause recording when silent, auto-resume recording when speaking, or skip silent sections in audio.
 ---
 
@@ -66,7 +66,7 @@ All methods are available on `Recorder.instance`:
 - `Stream<SilenceState> get silenceChangedEvents`: Broadcast stream emitting `SilenceState ({bool isSilent, double decibel})`.
 - `void setSilenceThresholdDb(double silenceThresholdDb)`: Sets the cutoff volume in dB (default `-40.0 dB`). Values typically range from `-60.0 dB` (very quiet room) to `-20.0 dB` (noisy environment).
 - `void setSilenceDuration(double silenceDuration)`: Sets the duration in seconds that volume must remain below the threshold before triggering silence (default `2.0` seconds).
-- `void setSecondsOfAudioToWriteBefore(double secondsOfAudioToWriteBefore)`: Configures the pre-roll duration in seconds (default `0.0` seconds) prepended when recording resumes.
+- `void setSecondsOfAudioToWriteBefore(double secondsOfAudioToWriteBefore)`: Configures the pre-roll duration in seconds (default `0.0` seconds) prepended when recording resumes. At most 60 seconds (a larger value keeps 60); NaN and infinite values are ignored.
 
 ## Recipe: Smart Auto-Pause Voice Recorder
 

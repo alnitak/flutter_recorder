@@ -24,6 +24,10 @@ public:
                        ma_uint32 inputSampleRate);
 
   /// Push a chunk of captured audio into the pipeline.
+  ///
+  /// Allocates nothing: the audio thread calls it. A chunk is converted in
+  /// pieces of at most kMaxPieceFrames frames, for which init() reserves the
+  /// buffers.
   void push(const void *input, ma_uint32 frameCount);
 
   /// Flush the remaining audio, padding with silence if necessary.
@@ -47,14 +51,20 @@ public:
   /// Called for every encoded Opus packet.
   std::function<void(const unsigned char *packet, int packetSize)> onPacket;
 
+  /// The largest packet onPacket is given, in bytes.
+  static constexpr int kMaxPacketBytes = 4000;
+
 private:
   static constexpr ma_uint32 OUTPUT_SAMPLE_RATE = 48000;
   static constexpr int FRAME_SIZE_MS = 20;
+  /// The most input frames converted at once by push().
+  static constexpr ma_uint32 kMaxPieceFrames = 1024;
 
   int opusFrameSize() const {
     return (OUTPUT_SAMPLE_RATE * FRAME_SIZE_MS) / 1000;
   }
 
+  void pushPiece(const void *input, ma_uint32 frameCount);
   void encodeAvailableFrames();
 
   ma_format inputFormat_;

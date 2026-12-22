@@ -134,12 +134,12 @@ void main() {
     test('detects stale versions and updates them', () async {
       await installSkills(projectRoot: tempDir, skillsRoot: skillsRoot);
 
-      // Modify one installed skill to have version: 0
+      // Modify one installed skill to have version: 0, whatever its own is.
       final file = File.fromUri(
         tempDir.uri.resolve('.agents/skills/flutter-recorder-idioms/SKILL.md'),
       );
       final content = file.readAsStringSync().replaceFirst(
-        'version: 1',
+        RegExp(r'^version: \d+$', multiLine: true),
         'version: 0',
       );
       file.writeAsStringSync(content);
@@ -176,6 +176,9 @@ void main() {
       final dartExe = Platform.executable.contains('flutter_tester')
           ? 'dart'
           : Platform.executable;
+      // On Windows the `dart` of a Flutter SDK is dart.bat, which only a
+      // shell can start.
+      final runInShell = Platform.isWindows && dartExe == 'dart';
 
       // Check on uninstalled tempDir -> exit code 1
       final resultBefore = Process.runSync(dartExe, [
@@ -183,7 +186,7 @@ void main() {
         '--check',
         '--project-root',
         tempDir.path,
-      ]);
+      ], runInShell: runInShell);
       expect(resultBefore.exitCode, 1);
       expect(resultBefore.stdout.toString(), contains('are not installed'));
 
@@ -192,7 +195,7 @@ void main() {
         binScript,
         '--project-root',
         tempDir.path,
-      ]);
+      ], runInShell: runInShell);
       expect(installResult.exitCode, 0);
       expect(
         installResult.stdout.toString(),
@@ -205,7 +208,7 @@ void main() {
         '--check',
         '--project-root',
         tempDir.path,
-      ]);
+      ], runInShell: runInShell);
       expect(resultAfter.exitCode, 0);
       expect(
         resultAfter.stdout.toString(),

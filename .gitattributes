@@ -1,0 +1,4 @@
+# The same line endings on every platform: the tests read the sources, and
+# git on Windows would check them out with CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf

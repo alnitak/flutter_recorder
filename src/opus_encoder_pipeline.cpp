@@ -63,7 +63,20 @@ CaptureErrors OpusEncoderPipeline::init(ma_format inputFormat,
     resamplerInitialized_ = true;
   }
 
-  packetBuffer_.resize(4000);
+  // The most frames one piece gives at 48 kHz: the resampler gives the
+  // ratio, rounded up, and one more frame when its position comes round.
+  const ma_uint64 maxPieceOutput =
+      needResample_ ? (static_cast<ma_uint64>(kMaxPieceFrames) *
+                           OUTPUT_SAMPLE_RATE +
+                       inputSampleRate_ - 1) / inputSampleRate_ + 2
+                    : kMaxPieceFrames;
+  formatBuffer_.reserve(static_cast<size_t>(kMaxPieceFrames) * channels_);
+  resampleBuffer_.reserve(static_cast<size_t>(maxPieceOutput) * channels_);
+  // What is left after encoding (less than one Opus frame), and one piece.
+  opusBuffer_.reserve(
+      (static_cast<size_t>(opusFrameSize()) + maxPieceOutput) * channels_);
+
+  packetBuffer_.resize(kMaxPacketBytes);
   return captureNoError;
 }
 
@@ -71,7 +84,17 @@ void OpusEncoderPipeline::push(const void *input, ma_uint32 frameCount) {
   if (encoder_ == nullptr || frameCount == 0) {
     return;
   }
+  const size_t frameBytes = ma_get_bytes_per_frame(inputFormat_, channels_);
+  const unsigned char *bytes = static_cast<const unsigned char *>(input);
+  while (frameCount > 0) {
+    const ma_uint32 piece = std::min(frameCount, kMaxPieceFrames);
+    pushPiece(bytes, piece);
+    bytes += static_cast<size_t>(piece) * frameBytes;
+    frameCount -= piece;
+  }
+}
 
+void OpusEncoderPipeline::pushPiece(const void *input, ma_uint32 frameCount) {
   const ma_uint64 sampleCount =
       static_cast<ma_uint64>(frameCount) * static_cast<ma_uint64>(channels_);
   formatBuffer_.resize(sampleCount);
@@ -104,15 +127,20 @@ void OpusEncoderPipeline::encodeAvailableFrames() {
   const int frameSize = opusFrameSize();
   const int frameSamples = frameSize * static_cast<int>(channels_);
 
-  while (opusBuffer_.size() >= frameSamples) {
+  // Consumed from the front, and moved once to the start at the end.
+  size_t consumed = 0;
+  while (opusBuffer_.size() - consumed >= static_cast<size_t>(frameSamples)) {
     const int packetSize = opus_encode(
-        encoder_, opusBuffer_.data(), frameSize, packetBuffer_.data(),
-        static_cast<opus_int32>(packetBuffer_.size()));
+        encoder_, opusBuffer_.data() + consumed, frameSize,
+        packetBuffer_.data(), static_cast<opus_int32>(packetBuffer_.size()));
     if (packetSize > 0 && onPacket) {
       onPacket(packetBuffer_.data(), packetSize);
     }
+    consumed += static_cast<size_t>(frameSamples);
+  }
+  if (consumed > 0) {
     opusBuffer_.erase(opusBuffer_.begin(),
-                      opusBuffer_.begin() + frameSamples);
+                      opusBuffer_.begin() + static_cast<ptrdiff_t>(consumed));
   }
 }
 

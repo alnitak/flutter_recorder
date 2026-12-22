@@ -70,29 +70,64 @@ public:
         currentSize = std::min(currentSize + numValues, maxSize);
     }
 
-    std::vector<T> pop(unsigned int numValues)
+    /// Moves up to [numValues] of the oldest values to [out], which has room
+    /// for them, and returns how many it moved. Allocates nothing.
+    unsigned int pop(T *out, unsigned int numValues)
     {
         if (maxSize == 0)
-            return {};
+            return 0;
 
         numValues = std::min(numValues, currentSize);
-        std::vector<T> poppedValues(numValues);
-
         unsigned int numTail = std::min(numValues, maxSize - head);
 
         // Copy values from the head of the buffer
-        std::copy(buffer.begin() + head, buffer.begin() + head + numTail, poppedValues.begin());
+        std::copy(buffer.begin() + head, buffer.begin() + head + numTail, out);
 
-        // If there are remaining values, copy them from the tail of the buffer
+        // If there are remaining values, copy them from the start of the buffer
         if (numValues > numTail)
         {
-            std::copy(buffer.begin(), buffer.begin() + numValues - numTail, poppedValues.begin() + numTail);
+            std::copy(buffer.begin(), buffer.begin() + numValues - numTail, out + numTail);
         }
 
         head = (head + numValues) % maxSize;
         currentSize -= numValues;
 
+        return numValues;
+    }
+
+    std::vector<T> pop(unsigned int numValues)
+    {
+        std::vector<T> poppedValues(std::min(numValues, currentSize));
+        pop(poppedValues.data(), (unsigned int)poppedValues.size());
         return poppedValues;
+    }
+
+    /// Drops up to [numValues] of the oldest values. Allocates nothing.
+    void drop(unsigned int numValues)
+    {
+        if (maxSize == 0)
+            return;
+        numValues = std::min(numValues, currentSize);
+        head = (head + numValues) % maxSize;
+        currentSize -= numValues;
+    }
+
+    /// Keeps the [numValues] oldest values and drops the ones that came
+    /// after them. Allocates nothing.
+    void keepOldest(unsigned int numValues)
+    {
+        if (maxSize == 0 || numValues >= currentSize)
+            return;
+        currentSize = numValues;
+        tail = (head + numValues) % maxSize;
+    }
+
+    /// Drops every value. Allocates nothing.
+    void clear()
+    {
+        head = 0;
+        tail = 0;
+        currentSize = 0;
     }
 
     void print() const

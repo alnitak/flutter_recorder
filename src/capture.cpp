@@ -1,10 +1,11 @@
 #include "capture.h"
-#include "capture_waveform_buffer.h"
 #include "circular_buffer.h"
 
 #include "analyzer.h"
+#include "event_callbacks.h"
 #include "fast_mutex.h"
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
@@ -19,12 +20,11 @@
 #define LOG_TAG "FlutterRecorder"
 #endif
 
-// 1024 means 1/(44100*2)*1024 = 0.0116 ms
+// The period asked of the device, in frames: 1024 frames are 23.2 ms at
+// 44.1 kHz. miniaudio calls back with blocks of exactly this size.
 #define BUFFER_SIZE 1024                     // Buffer length in frames
 #define STREAM_BUFFER_SIZE (BUFFER_SIZE * 2) // Buffer length in frames
 #define MOVING_AVERAGE_SIZE 4                // Moving average window size
-float capturedBuffer[BUFFER_SIZE * 2];       // Captured audio buffer
-FastMutex capturedBufferMutex;         // Mutex for protecting capturedBuffer
 // Whether the level is under the threshold. It starts as not silent, so that
 // the first silence is reported after silenceDuration, as every other one.
 std::atomic<bool> is_silent{false};
@@ -36,8 +36,27 @@ bool delayed_silence_started = false;  // Whether the silence is delayed
 static ma_uint64 silence_frames = 0;
 std::atomic<float> energy_db{-100.0f}; // Current energy
 
-/// the buffer used for capturing audio.
+/// The last seconds of a silence, kept while recording, and then the audio
+/// owed to the file (see [pre_roll_owed]).
 std::unique_ptr<CircularBuffer<float>> circularBuffer;
+
+/// The samples at the head of [circularBuffer] owed to the file of the
+/// recording: the audio kept from before a silence ended, and the audio that
+/// came after it while that was being written. The audio thread writes them
+/// a bounded part per callback, so that one callback never writes seconds of
+/// audio; anything else it records goes behind them, so that the file keeps
+/// the order. Under recordMutex.
+static size_t pre_roll_owed = 0;
+
+/// Where owed audio is copied to on its way to the writer, a block at a
+/// time: whole frames, allocated with [circularBuffer].
+static std::vector<float> pre_roll_scratch;
+
+/// Owed audio is written at up to this many times the rate it comes in.
+static constexpr size_t kPreRollDrainRate = 4;
+
+/// The frames of [pre_roll_scratch].
+static constexpr size_t kPreRollScratchFrames = 1024;
 
 /// the buffer used for streaming.
 std::unique_ptr<std::vector<unsigned char>> streamBuffer;
@@ -47,10 +66,49 @@ std::unique_ptr<std::vector<unsigned char>> streamBuffer;
 /// they replace them.
 FastMutex streamMutex;
 
+/// Sends what a stream that ends holds and has not sent: the PCM frames that
+/// do not fill a chunk, as a last, shorter chunk; for Opus the frames that do
+/// not fill a packet, followed by as much silence as the encoder is late, so
+/// that a decoder gives the end of the audio. Called with [streamMutex] held,
+/// before the stream is replaced or stopped: nothing of a stream started in
+/// its place is sent before it.
+static void sendRestOfStream(std::vector<unsigned char> *buffer,
+                             OpusEncoderPipeline *pipeline) {
+  // The packets of the Opus pipeline go through its onPacket, which loads
+  // the callback itself.
+  if (pipeline != nullptr && pipeline->frames() > 0)
+    pipeline->flush(pipeline->lookahead());
+  if (buffer == nullptr || buffer->empty())
+    return;
+  auto *sendChunk = nativeStreamDataCallback.load();
+  if (sendChunk != nullptr) {
+    // A copy for Dart, which frees it (the trampoline frees it if it cannot
+    // hand it over).
+    auto *chunk = static_cast<unsigned char *>(std::malloc(buffer->size()));
+    if (chunk != nullptr) {
+      std::memcpy(chunk, buffer->data(), buffer->size());
+      sendChunk(chunk, static_cast<int>(buffer->size()));
+    }
+  }
+  buffer->clear();
+}
+
 /// Held by the audio thread while it uses [circularBuffer] and the writers of
 /// the recording, and by the calls that start, pause or stop the recording
 /// or replace the buffer.
 FastMutex recordMutex;
+
+/// Starts the silence detection again from no silence, with no sound that
+/// ended the one going on: what was kept of it is dropped. The audio owed to
+/// the file, which comes before it in the buffer, stays there. What is
+/// recorded next goes behind it, and [pre_roll_owed] counts everything the
+/// buffer holds. Called with [recordMutex] held.
+static void forgetSilence() {
+  if (delayed_silence_started && circularBuffer)
+    circularBuffer->keepOldest((unsigned int)pre_roll_owed);
+  is_silent = false;
+  delayed_silence_started = false;
+}
 
 static CaptureErrors setAndroidInputPreset(ma_device_config *config,
                                            int androidInputPreset) {
@@ -144,6 +202,44 @@ static void writeRecording(Capture *userData, void *frames,
   }
 }
 
+/// Writes up to [maxSamples] samples (whole frames) of the audio owed to the
+/// file (see [pre_roll_owed]). Called with [recordMutex] held, by the audio
+/// thread and by the calls that pause, stop or change the recording, which
+/// write all of it.
+static void writeOwedAudio(Capture *userData, size_t maxSamples) {
+  const size_t channels = userData->deviceConfig.capture.channels;
+  if (pre_roll_owed == 0 || !circularBuffer || channels == 0 ||
+      pre_roll_scratch.empty()) {
+    pre_roll_owed = 0;
+    return;
+  }
+  size_t left = std::min(pre_roll_owed, maxSamples);
+  while (left > 0) {
+    const unsigned int popped = circularBuffer->pop(
+        pre_roll_scratch.data(),
+        (unsigned int)std::min(left, pre_roll_scratch.size()));
+    if (popped == 0) {
+      pre_roll_owed = 0;
+      return;
+    }
+    writeRecording(userData, pre_roll_scratch.data(), popped / channels);
+    pre_roll_owed -= popped;
+    left -= popped;
+  }
+}
+
+static void writeAllOwedAudio(Capture *userData) {
+  writeOwedAudio(userData, pre_roll_owed);
+}
+
+/// Tells the listener that a silence started or ended, with the current
+/// level. The pointer is loaded once: the callbacks can be retired from
+/// another thread between a test and a call.
+static void reportSilence(bool isSilent) {
+  if (auto *onSilence = nativeSilenceChangedCallback.load())
+    onSilence(isSilent, energy_db.load());
+}
+
 /// Called by the audio thread at each callback of [frameCount] frames at
 /// [sampleRate], with [recordMutex] held.
 ///
@@ -164,14 +260,12 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
       const double elapsed =
           sampleRate > 0 ? (double)silence_frames / sampleRate : 0.0;
       if (elapsed >= userData->silenceDuration) {
-        // Transition: Sound -> Silence
-        /// empty capturedBuffer
-        if (circularBuffer && circularBuffer.get()->size() > BUFFER_SIZE)
-          circularBuffer.get()->pop(circularBuffer.get()->size());
+        // Transition: Sound -> Silence. The buffer starts empty, unless it
+        // still holds audio owed to the file: the silence goes behind it.
+        if (circularBuffer && pre_roll_owed == 0)
+          circularBuffer->clear();
         delayed_silence_started = true;
-        if (nativeSilenceChangedCallback != nullptr) {
-          nativeSilenceChangedCallback(true, energy_db.load());
-        }
+        reportSilence(true);
       }
     }
   } else if (is_silent.load()) {
@@ -181,22 +275,19 @@ void detectSilence(Capture *userData, ma_uint32 frameCount,
     // When the level comes back before silenceDuration no silence was
     // reported: nothing has changed for the listener, and nothing was kept.
     if (wasReported) {
-      // Transition: Silence -> Sound
-      // Write all the circularBuffer data which contains the audio occurred
-      // before the silence ended.
-      if (userData->isRecording && userData->secondsOfAudioToWriteBefore > 0 &&
-          circularBuffer) {
-        auto data = circularBuffer->pop(circularBuffer->size());
-        // The buffer holds samples, the writers take frames. Nothing is
-        // written while the recording is paused.
-        const ma_uint32 channels = userData->deviceConfig.capture.channels;
-        if (!userData->isRecordingPaused && channels > 0 &&
-            data.size() >= channels)
-          writeRecording(userData, data.data(), data.size() / channels);
+      // Transition: Silence -> Sound. What the buffer holds, the last seconds
+      // of the silence, is owed to the file: data_callback() writes it over
+      // the next callbacks. Nothing of it is kept while the recording is
+      // paused.
+      if (userData->isRecording && circularBuffer) {
+        if (userData->isRecordingPaused) {
+          circularBuffer->clear();
+          pre_roll_owed = 0;
+        } else {
+          pre_roll_owed = (size_t)circularBuffer->size();
+        }
       }
-      if (nativeSilenceChangedCallback != nullptr) {
-        nativeSilenceChangedCallback(false, energy_db.load());
-      }
+      reportSilence(false);
     }
   }
 }
@@ -205,9 +296,8 @@ void Capture::notification_callback(const ma_device_notification *pNotification)
   if (pNotification == nullptr)
     return;
 
-  if (nativeDeviceNotificationCallback != nullptr) {
-    nativeDeviceNotificationCallback((int)pNotification->type);
-  }
+  if (auto *notify = nativeDeviceNotificationCallback.load())
+    notify((int)pNotification->type);
 }
 
 // A "frame" is one sample for each channel. For example, in a stereo stream (2
@@ -253,20 +343,11 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
     }
   }
 
-  // Waveform, FFT and volume APIs are defined only for f32 capture. Keep their
-  // buffer format-specific and bounded even when a backend delivers a larger
-  // callback than the requested period size.
+  // The level, the visualization and the audio kept from before a sound are
+  // defined only for f32 capture: any other format is not read as float.
   float *capturedFloat = nullptr;
   if (userData->deviceConfig.capture.format == ma_format_f32) {
     capturedFloat = static_cast<float *>(captured);
-    std::lock_guard<FastMutex> lock(capturedBufferMutex);
-    copyCaptureWaveformBuffer(
-        capturedBuffer, sizeof(capturedBuffer) / sizeof(capturedBuffer[0]),
-        capturedFloat, userData->deviceConfig.capture.format, frameCount,
-        userData->deviceConfig.capture.channels);
-  }
-
-  if (capturedFloat != nullptr) {
     calculateEnergy(capturedFloat, frameCount,
                     userData->deviceConfig.capture.channels);
     Analyzer::instance().onAudioData(capturedFloat, frameCount,
@@ -278,41 +359,37 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
   // at any time.
   {
     std::lock_guard<FastMutex> lock(streamMutex);
-    if (userData->isStreamingData && nativeStreamDataCallback != nullptr) {
+    // Loaded once: the callbacks can be retired between a test and a call.
+    auto *sendChunk = nativeStreamDataCallback.load();
+    if (userData->isStreamingData && sendChunk != nullptr) {
       if (userData->streamingFormat == streamingFormatOpus) {
         if (userData->streamOpusPipeline) {
           userData->streamOpusPipeline->push(pInput, frameCount);
         }
       } else if (streamBuffer) {
-        const unsigned char *data = (const unsigned char *)pInput;
-        // Calculate total size in bytes considering frame size
-        int frameSize =
-            userData->bytesPerSample * userData->deviceConfig.capture.channels;
-        int dataSize = frameCount * frameSize;
-
-        // Add new data to the stream buffer
-        streamBuffer->insert(streamBuffer->end(), data, data + dataSize);
-
-        // Calculate target buffer size in bytes
-        int targetBufferSize = STREAM_BUFFER_SIZE * frameSize;
-
-        // If we've reached the target buffer size, send the data
-        if (streamBuffer->size() >= targetBufferSize) {
-          // Create a copy of the data to send
-          auto *dataCopy = new unsigned char[targetBufferSize];
-          memcpy(dataCopy, streamBuffer->data(), targetBufferSize);
-
-          // Send copy to Dart - it will be responsible for freeing the memory
-          nativeStreamDataCallback(dataCopy, targetBufferSize);
-
-          // Remove sent data and keep remaining data
-          if (streamBuffer->size() > targetBufferSize) {
-            std::vector<unsigned char> remaining(
-                streamBuffer->begin() + targetBufferSize, streamBuffer->end());
-            *streamBuffer = std::move(remaining);
-          } else {
-            streamBuffer->clear();
+        // Chunks of STREAM_BUFFER_SIZE frames. The buffer, reserved for one
+        // chunk, never holds more: it is filled up to a chunk, which is sent,
+        // and filled again with the rest of the block.
+        const size_t frameSize = static_cast<size_t>(userData->bytesPerSample) *
+                                 userData->deviceConfig.capture.channels;
+        const size_t chunkSize = STREAM_BUFFER_SIZE * frameSize;
+        const unsigned char *data = static_cast<const unsigned char *>(pInput);
+        size_t left = chunkSize == 0 ? 0 : frameCount * frameSize;
+        while (left > 0) {
+          const size_t take = std::min(left, chunkSize - streamBuffer->size());
+          streamBuffer->insert(streamBuffer->end(), data, data + take);
+          data += take;
+          left -= take;
+          if (streamBuffer->size() < chunkSize)
+            break;
+          // A copy for Dart, which frees it with flutter_recorder_nativeFree
+          // (the trampoline frees it if it cannot hand it over).
+          auto *chunk = static_cast<unsigned char *>(std::malloc(chunkSize));
+          if (chunk != nullptr) {
+            memcpy(chunk, streamBuffer->data(), chunkSize);
+            sendChunk(chunk, static_cast<int>(chunkSize));
           }
+          streamBuffer->clear();
         }
       }
     }
@@ -330,25 +407,30 @@ void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
     detectSilence(userData, frameCount,
                   pDevice->sampleRate > 0 ? pDevice->sampleRate
                                           : userData->deviceConfig.sampleRate);
+  }
+  // Nothing is kept or written while the recording is paused.
+  if (!userData->isRecording || userData->isRecordingPaused)
+    return;
 
+  const size_t samples =
+      (size_t)frameCount * userData->deviceConfig.capture.channels;
+  // Audio owed from before a silence ended comes first, a few callbacks'
+  // worth at a time.
+  writeOwedAudio(userData, samples * kPreRollDrainRate);
+
+  if (userData->isDetectingSilence && delayed_silence_started) {
     // Keep the audio of a silence, every channel of it: the last seconds
-    // are written when a sound starts. None of it is kept while the
-    // recording is paused.
-    if (delayed_silence_started && userData->isRecording &&
-        !userData->isRecordingPaused &&
-        userData->secondsOfAudioToWriteBefore > 0 && circularBuffer) {
-      circularBuffer->push(capturedFloat,
-                           frameCount * userData->deviceConfig.capture.channels);
-    }
-
-    if (!delayed_silence_started && userData->isRecording &&
-        !userData->isRecordingPaused) {
-      writeRecording(userData, captured, frameCount);
-    }
+    // are written when a sound starts.
+    if (userData->secondsOfAudioToWriteBefore > 0 && circularBuffer &&
+        capturedFloat != nullptr)
+      circularBuffer->push(capturedFloat, (unsigned int)samples);
+  } else if (pre_roll_owed > 0 && capturedFloat != nullptr) {
+    // Behind the audio still owed, so that the file keeps the order. The
+    // buffer has room: more than this callback was just written out of it.
+    circularBuffer->push(capturedFloat, (unsigned int)samples);
+    pre_roll_owed += samples;
   } else {
-    if (userData->isRecording && !userData->isRecordingPaused) {
-      writeRecording(userData, captured, frameCount);
-    }
+    writeRecording(userData, captured, frameCount);
   }
 }
 
@@ -361,7 +443,7 @@ Capture::Capture()
       isRecording(false), isRecordingPaused(false), isStreamingData(false),
       recordingFormat(recordingFormatWav), streamingFormat(streamingFormatPcm),
       isLoopbackEnabled(false), mFilters(nullptr), mInited(false),
-      mKeepRecording(false), mUsesContext(false), mEnumContextInited(false) {
+      mReopening(false), mUsesContext(false), mEnumContextInited(false) {
   // No device yet: no channels and no sample rate, until init().
   deviceConfig = ma_device_config_init(ma_device_type_capture);
 }
@@ -446,8 +528,7 @@ CaptureErrors Capture::init(Filters *filters, int deviceID, PCMFormat pcmFormat,
   // A new capture starts from no silence.
   {
     std::lock_guard<FastMutex> lock(recordMutex);
-    is_silent = false;
-    delayed_silence_started = false;
+    forgetSilence();
   }
 
   mFilters = filters;
@@ -595,8 +676,10 @@ void Capture::dispose() {
   mInited = false;
 
   stop();
-  stopStreamingData();
-  stopRecording();
+  // reinitDevice() keeps the streaming and the recording for the device it
+  // opens next: the stream is not ended, and no chunk is cut short.
+  if (!mReopening)
+    stopStreamingData();
 
   ma_device_uninit(&device);
   if (mUsesContext) {
@@ -605,13 +688,8 @@ void Capture::dispose() {
   }
 
   Analyzer::instance().setVisualizationEnabled(false);
-  // reinitDevice() keeps the recording for the device it opens next.
-  if (!mKeepRecording)
+  if (!mReopening)
     closeRecording();
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
 }
 
 bool Capture::isInited() { return mInited; }
@@ -643,57 +721,80 @@ CaptureErrors Capture::start() {
 void Capture::stop() { ma_device_stop(&device); }
 
 void Capture::startStreamingData(StreamingFormat streamingFormat) {
-  std::lock_guard<FastMutex> lock(streamMutex);
-  this->streamingFormat = streamingFormat;
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
+  // Built before the lock is taken, and the previous ones destroyed after it
+  // is released: the audio thread waits for this lock.
+  std::unique_ptr<OpusEncoderPipeline> pipeline;
+  std::unique_ptr<std::vector<unsigned char>> buffer;
+  bool ready = true;
   if (streamingFormat == streamingFormatOpus) {
-    streamOpusPipeline = std::make_unique<OpusEncoderPipeline>();
-    CaptureErrors err = streamOpusPipeline->init(deviceConfig.capture.format,
-                                                 deviceConfig.capture.channels,
-                                                 deviceConfig.sampleRate);
-    if (err != captureNoError) {
-      streamOpusPipeline.reset();
-      return;
+    pipeline = std::make_unique<OpusEncoderPipeline>();
+    if (pipeline->init(deviceConfig.capture.format,
+                       deviceConfig.capture.channels,
+                       deviceConfig.sampleRate) != captureNoError) {
+      pipeline.reset();
+      ready = false;
+    } else {
+      pipeline->onPacket = [](const unsigned char *packet, int packetSize) {
+        // Loaded once: the callbacks can be retired between a test and a call.
+        auto *sendChunk = nativeStreamDataCallback.load();
+        if (sendChunk == nullptr)
+          return;
+        // Freed by Dart with flutter_recorder_nativeFree, or by the trampoline.
+        auto *data = static_cast<unsigned char *>(std::malloc(packetSize + 4));
+        if (data == nullptr)
+          return;
+        data[0] = static_cast<unsigned char>(packetSize & 0xFF);
+        data[1] = static_cast<unsigned char>((packetSize >> 8) & 0xFF);
+        data[2] = static_cast<unsigned char>((packetSize >> 16) & 0xFF);
+        data[3] = static_cast<unsigned char>((packetSize >> 24) & 0xFF);
+        std::memcpy(data + 4, packet, packetSize);
+        sendChunk(data, packetSize + 4);
+      };
     }
-    streamOpusPipeline->onPacket = [](const unsigned char *packet,
-                                      int packetSize) {
-      if (nativeStreamDataCallback == nullptr)
-        return;
-      auto *data = new unsigned char[packetSize + 4];
-      data[0] = static_cast<unsigned char>(packetSize & 0xFF);
-      data[1] = static_cast<unsigned char>((packetSize >> 8) & 0xFF);
-      data[2] = static_cast<unsigned char>((packetSize >> 16) & 0xFF);
-      data[3] = static_cast<unsigned char>((packetSize >> 24) & 0xFF);
-      std::memcpy(data + 4, packet, packetSize);
-      nativeStreamDataCallback(data, packetSize + 4);
-    };
+  } else {
+    // One chunk: the audio thread fills it and empties it.
+    buffer = std::make_unique<std::vector<unsigned char>>();
+    buffer->reserve(STREAM_BUFFER_SIZE * static_cast<size_t>(bytesPerSample) *
+                    deviceConfig.capture.channels);
   }
-  streamBuffer = std::make_unique<std::vector<unsigned char>>();
-  streamBuffer->reserve(STREAM_BUFFER_SIZE * 6);
-  isStreamingData = true;
+
+  {
+    std::lock_guard<FastMutex> lock(streamMutex);
+    // A stream that is running ends here: what it holds is sent before any
+    // chunk of the new one.
+    if (isStreamingData)
+      sendRestOfStream(streamBuffer.get(), streamOpusPipeline.get());
+    this->streamingFormat = streamingFormat;
+    streamBuffer.swap(buffer);
+    streamOpusPipeline.swap(pipeline);
+    // As before: a pipeline that fails to start streams nothing.
+    if (ready)
+      isStreamingData = true;
+  }
 }
 
 void Capture::stopStreamingData() {
-  std::lock_guard<FastMutex> lock(streamMutex);
-  isStreamingData = false;
-  if (streamBuffer)
-    streamBuffer.reset();
-  if (streamOpusPipeline)
-    streamOpusPipeline.reset();
+  std::unique_ptr<OpusEncoderPipeline> pipeline;
+  std::unique_ptr<std::vector<unsigned char>> buffer;
+  {
+    std::lock_guard<FastMutex> lock(streamMutex);
+    if (isStreamingData)
+      sendRestOfStream(streamBuffer.get(), streamOpusPipeline.get());
+    isStreamingData = false;
+    streamBuffer.swap(buffer);
+    streamOpusPipeline.swap(pipeline);
+  }
+  // Destroyed here, without the lock.
 }
 
 void Capture::setSilenceDetection(bool enable) {
   // The audio thread reads and changes the state of the detection with this
   // lock held.
   std::lock_guard<FastMutex> lock(recordMutex);
-  // Start from no silence: what was left by an earlier detection is old.
-  if (enable && !isDetectingSilence) {
-    is_silent = false;
-    delayed_silence_started = false;
-  }
+  // Turned on, it starts from no silence; turned off, a silence going on
+  // ends here, and the recording goes on.
+  if (enable != isDetectingSilence)
+    forgetSilence();
   this->isDetectingSilence = enable;
 }
 
@@ -711,16 +812,31 @@ void Capture::setSilenceDuration(float silenceDuration) {
 
 void Capture::setSecondsOfAudioToWriteBefore(
     float secondsOfAudioToWriteBefore) {
-  std::lock_guard<FastMutex> lock(recordMutex);
-  this->secondsOfAudioToWriteBefore = secondsOfAudioToWriteBefore;
+  // A NaN or an infinity changes nothing, as for the filter parameters; the
+  // rest is kept in [0, kMaxSecondsOfAudioToWriteBefore].
+  if (!std::isfinite(secondsOfAudioToWriteBefore))
+    return;
+  const float seconds = std::min(std::max(secondsOfAudioToWriteBefore, 0.0f),
+                                 kMaxSecondsOfAudioToWriteBefore);
   // Whole frames, so that the oldest audio leaves the buffer a frame at a
-  // time and the channels stay in their order. Nothing for a value that is
-  // not above zero, a NaN included.
-  ma_uint32 frames = 0;
-  if (secondsOfAudioToWriteBefore > 0)
-    frames = (ma_uint32)(secondsOfAudioToWriteBefore * deviceConfig.sampleRate);
-  circularBuffer = std::make_unique<CircularBuffer<float>>(
-      frames * deviceConfig.capture.channels);
+  // time and the channels stay in their order. The buffers are built before
+  // the lock is taken: the audio thread waits only for them to be swapped.
+  const size_t channels = deviceConfig.capture.channels;
+  const size_t frames = (size_t)((double)seconds * deviceConfig.sampleRate);
+  auto buffer = std::make_unique<CircularBuffer<float>>(
+      (unsigned int)(frames * channels));
+  std::vector<float> scratch(frames > 0 ? kPreRollScratchFrames * channels : 0);
+  {
+    std::lock_guard<FastMutex> lock(recordMutex);
+    // The audio still owed is written before its buffer goes.
+    if (isRecording)
+      writeAllOwedAudio(this);
+    pre_roll_owed = 0;
+    this->secondsOfAudioToWriteBefore = seconds;
+    circularBuffer.swap(buffer);
+    pre_roll_scratch.swap(scratch);
+  }
+  // The old buffers are freed here, without the lock.
 }
 
 CaptureErrors Capture::startRecording(const char *path,
@@ -731,8 +847,9 @@ CaptureErrors Capture::startRecording(const char *path,
   // file is closed before the next one is opened. When the next one does not
   // open there is no recording.
   closeRecording();
-  std::lock_guard<FastMutex> lock(recordMutex);
-  this->recordingFormat = recordingFormat;
+  // The audio thread uses the writers only while isRecording is set: the
+  // file is opened, and the buffer of the audio kept from before a sound
+  // built, before the lock it waits for is taken.
   CaptureErrors result = captureNoError;
   if (recordingFormat == recordingFormatOpusOgg) {
     result = opusWriter.init(path, deviceConfig);
@@ -742,6 +859,8 @@ CaptureErrors Capture::startRecording(const char *path,
   if (result != captureNoError)
     return result;
   setSecondsOfAudioToWriteBefore(secondsOfAudioToWriteBefore);
+  std::lock_guard<FastMutex> lock(recordMutex);
+  this->recordingFormat = recordingFormat;
   isRecording = true;
   isRecordingPaused = false;
   return captureNoError;
@@ -751,6 +870,10 @@ void Capture::setPauseRecording(bool pause) {
   std::lock_guard<FastMutex> lock(recordMutex);
   if (!mInited || !isRecording)
     return;
+  // What was recorded before the pause and is still owed goes to the file
+  // now: nothing is written while paused.
+  if (pause)
+    writeAllOwedAudio(this);
   isRecordingPaused = pause;
 }
 
@@ -763,6 +886,10 @@ void Capture::stopRecording() {
 void Capture::closeRecording() {
   {
     std::lock_guard<FastMutex> lock(recordMutex);
+    // The audio still owed is part of the recording.
+    if (isRecording)
+      writeAllOwedAudio(this);
+    pre_roll_owed = 0;
     isRecording = false;
     circularBuffer.reset();
   }
@@ -780,8 +907,6 @@ CaptureErrors Capture::reinitDevice() {
     return captureNoError;
 
   bool wasStarted = isDeviceStarted();
-  bool wasStreaming = isStreamingData;
-  StreamingFormat savedStreamingFormat = streamingFormat;
   bool wasVisEnabled = Analyzer::instance().isVisualizationEnabled();
   int visWindowSize = Analyzer::instance().windowSize();
   VisualizationKind visKind = Analyzer::instance().kind();
@@ -791,20 +916,16 @@ CaptureErrors Capture::reinitDevice() {
     stop();
   }
 
-  // A recording goes on with the device that is opened here, as the streaming
-  // and the visualization do: the audio has the same format. Without a
-  // device it is closed.
-  mKeepRecording = true;
+  // The recording and the streaming go on with the device that is opened
+  // here: the audio has the same format. Without a device they end.
+  mReopening = true;
   CaptureErrors err = init(mFilters, mDeviceID, mPcmFormat, mSampleRate,
                            mChannels, mAndroidInputPreset, mIosInputPreset);
-  mKeepRecording = false;
+  mReopening = false;
   if (err != captureNoError) {
+    stopStreamingData();
     closeRecording();
     return err;
-  }
-
-  if (wasStreaming) {
-    startStreamingData(savedStreamingFormat);
   }
 
   if (wasVisEnabled) {

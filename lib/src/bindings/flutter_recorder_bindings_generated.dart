@@ -22,15 +22,23 @@ external bool flutter_recorder_clearDartCallbackRegistrationsForEngine(
   int engine_id,
 );
 
+/// Web only: starts the Web Worker that relays the silence, stream and
+/// device events to the page.
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_createWorkerInWasm();
 
 @ffi.Native<ffi.Uint64 Function()>()
 external int flutter_recorder_currentEngineShutdownEpoch();
 
+/// Stops the visualization, a recording (whose file is closed) and the
+/// streaming, closes the device, and forgets the silence, stream and
+/// visualization callbacks. The filters and the options are kept.
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_deinit();
 
+/// Gives the echo canceller what is being played, as its reference:
+/// [frameCount] frames of [channels] channels in a PCMFormat, copied by the
+/// call. The web binding does not call it.
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Void>,
@@ -46,6 +54,8 @@ external void flutter_recorder_feedPlaybackData(
   int pcmFormat,
 );
 
+/// Frees the [n_devices] entries flutter_recorder_listCaptureDevices()
+/// wrote, not the arrays that hold them.
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
@@ -61,17 +71,23 @@ external void flutter_recorder_freeListCaptureDevices(
   int n_devices,
 );
 
+/// Fills the first entries of [names], an array of [capacity] pointers,
+/// with the names of the parameters of [filterType], and their number in
+/// [paramsCount]; a parameter past [capacity] is left out. Each name is
+/// a block of its own: free it with flutter_recorder_nativeFree().
 @ffi.Native<
   ffi.Void Function(
     ffi.UnsignedInt,
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
     ffi.Pointer<ffi.Int>,
+    ffi.Int,
   )
 >()
 external void flutter_recorder_getFilterParamNames(
   int filterType,
   ffi.Pointer<ffi.Pointer<ffi.Char>> names,
   ffi.Pointer<ffi.Int> paramsCount,
+  int capacity,
 );
 
 @ffi.Native<ffi.Float Function(ffi.UnsignedInt, ffi.Int)>()
@@ -80,9 +96,15 @@ external double flutter_recorder_getFilterParams(
   int attributeId,
 );
 
+/// Writes the level of the last block captured, in dB, into [volumeDb]:
+/// -100 when the recorder is not initialized.
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Float>)>()
 external void flutter_recorder_getVolumeDb(ffi.Pointer<ffi.Float> volumeDb);
 
+/// Opens the capture device [deviceID], an index of the list of
+/// flutter_recorder_listCaptureDevices() or -1 for the default one, with a
+/// PCMFormat, [sampleRate] and [channels]; the presets are the native
+/// values of the Dart enums. An initialized device is closed first.
 @ffi.Native<
   ffi.UnsignedInt Function(
     ffi.Int,
@@ -120,12 +142,18 @@ external int flutter_recorder_isLoopbackEnabled();
 @ffi.Native<ffi.Int Function()>()
 external int flutter_recorder_isVisualizationEnabled();
 
+/// Fills the first entries of [devicesName], [deviceId] and [isDefault],
+/// each an array of [capacity] pointers, with one capture device each,
+/// and their number in [n_devices]; a device past [capacity] is left out.
+/// Each entry is a block of its own: free them with
+/// flutter_recorder_freeListCaptureDevices().
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Pointer<ffi.Char>>,
     ffi.Pointer<ffi.Pointer<ffi.Int>>,
     ffi.Pointer<ffi.Pointer<ffi.Int>>,
     ffi.Pointer<ffi.Int>,
+    ffi.Int,
   )
 >()
 external void flutter_recorder_listCaptureDevices(
@@ -133,12 +161,15 @@ external void flutter_recorder_listCaptureDevices(
   ffi.Pointer<ffi.Pointer<ffi.Int>> deviceId,
   ffi.Pointer<ffi.Pointer<ffi.Int>> isDefault,
   ffi.Pointer<ffi.Int> n_devices,
+  int capacity,
 );
 
+/// Frees a block this API allocated for the caller: a stream chunk, a
+/// visualization packet, a name of flutter_recorder_getFilterParamNames().
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>()
 external void flutter_recorder_nativeFree(ffi.Pointer<ffi.Void> pointer);
 
-/// Engine lifecycle exports
+/// Engine lifecycle exports: documented in engine_lifecycle.h.
 @ffi.Native<ffi.Void Function(ffi.Int64)>()
 external void flutter_recorder_prepareEngineInit(int owner_engine_id);
 
@@ -159,6 +190,8 @@ external void flutter_recorder_retireDartCallbacksFinalizer(
   ffi.Pointer<ffi.Void> token,
 );
 
+/// Registers the function called with each device notification, a
+/// RecorderDeviceNotificationType.
 @ffi.Native<ffi.Void Function(dartDeviceNotificationCallback_t)>()
 external void flutter_recorder_setDartDeviceNotificationCallback(
   dartDeviceNotificationCallback_t callback,
@@ -170,6 +203,9 @@ external void flutter_recorder_setDartDeviceNotificationCallbackForEngine(
   int engine_id,
 );
 
+/// Registers the functions called for a change of silence and for each
+/// stream chunk, for no engine in particular (see the ForEngine form).
+/// The previous registration is retired.
 @ffi.Native<
   ffi.Void Function(dartSilenceChangedCallback_t, dartStreamDataCallback_t)
 >()
@@ -178,6 +214,8 @@ external void flutter_recorder_setDartEventCallback(
   dartStreamDataCallback_t stream_data_callback,
 );
 
+/// As flutter_recorder_setDartEventCallback(), owned by [engine_id]: only
+/// that engine's lifecycle calls can retire it.
 @ffi.Native<
   ffi.Void Function(
     dartSilenceChangedCallback_t,
@@ -191,6 +229,8 @@ external void flutter_recorder_setDartEventCallbackForEngine(
   int engine_id,
 );
 
+/// Registers the function called with each visualization packet (see
+/// dartVisualizationCallback_t in enums.h for who frees it).
 @ffi.Native<ffi.Void Function(dartVisualizationCallback_t)>()
 external void flutter_recorder_setDartVisualizationCallback(
   dartVisualizationCallback_t callback,
@@ -226,12 +266,16 @@ external void flutter_recorder_setFilterParams(
   double value,
 );
 
+/// Opens the device as duplex, its playback fed with what it captures, or
+/// as capture only. An initialized device is opened again.
 @ffi.Native<ffi.Void Function(ffi.Bool)>()
 external void flutter_recorder_setLoopback(bool enable);
 
 @ffi.Native<ffi.Void Function(ffi.Bool)>()
 external void flutter_recorder_setPauseRecording(bool pause);
 
+/// The seconds of audio kept while silent, to write before the sound that
+/// ends the silence. Clamped to [0, 60]; NaN and infinities change nothing.
 @ffi.Native<ffi.Void Function(ffi.Float)>()
 external void flutter_recorder_setSecondsOfAudioToWriteBefore(
   double secondsOfAudioToWriteBefore,
@@ -246,6 +290,11 @@ external void flutter_recorder_setSilenceDuration(double silenceDuration);
 @ffi.Native<ffi.Void Function(ffi.Float)>()
 external void flutter_recorder_setSilenceThresholdDb(double silenceThresholdDb);
 
+/// Starts or stops the visualization: windows of [windowSize] samples (a
+/// power of two from 128 to 8192) of a VisualizationKind, for a channel
+/// index, VISUALIZATION_CHANNEL_MERGED or VISUALIZATION_CHANNEL_ALL, sent
+/// to the visualization callback. Enabled again, it restarts with the new
+/// settings.
 @ffi.Native<ffi.UnsignedInt Function(ffi.Bool, ffi.Int, ffi.Int, ffi.Int)>()
 external int flutter_recorder_setVisualizationEnabled(
   bool enabled,
@@ -257,21 +306,33 @@ external int flutter_recorder_setVisualizationEnabled(
 @ffi.Native<ffi.UnsignedInt Function()>()
 external int flutter_recorder_start();
 
+/// Records to [path] (UTF-8, copied by the call) as a RecordingFormat. A
+/// recording in progress is stopped first.
 @ffi.Native<ffi.UnsignedInt Function(ffi.Pointer<ffi.Char>, ffi.Int)>()
 external int flutter_recorder_startRecording(
   ffi.Pointer<ffi.Char> path,
   int recordingFormat,
 );
 
+/// Starts sending the captured audio to the stream callback, as a
+/// StreamingFormat: PCM chunks of 2048 frames in the device's format, or
+/// one Opus packet of 20 ms per call, prefixed with its length (4 bytes,
+/// little-endian). Each is a block the receiver frees.
 @ffi.Native<ffi.Void Function(ffi.Int)>()
 external void flutter_recorder_startStreamingData(int streamingFormat);
 
+/// Stops the visualization, a recording (whose file is closed) and the
+/// device. The device stays initialized.
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_stop();
 
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_stopRecording();
 
+/// Stops the streaming. What is left is sent first, from this call: the
+/// PCM frames that do not fill a chunk as a last, shorter chunk; for Opus
+/// the last packets, padded with silence. startStreamingData() does the
+/// same with a stream running, before the first chunk of the new one.
 @ffi.Native<ffi.Void Function()>()
 external void flutter_recorder_stopStreamingData();
 
@@ -328,12 +389,25 @@ typedef dartSilenceChangedCallback_tFunction =
     ffi.Void Function(ffi.Bool isSilent, ffi.Float energyDb);
 typedef DartdartSilenceChangedCallback_tFunction =
     void Function(bool isSilent, double energyDb);
+
+/// A chunk is a block of malloc the receiver owns: it frees it with
+/// flutter_recorder_nativeFree() once it has read it.
 typedef dartStreamDataCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartStreamDataCallback_tFunction>>;
 typedef dartStreamDataCallback_tFunction =
     ffi.Void Function(ffi.Pointer<ffi.UnsignedChar> data, ffi.Int dataLength);
 typedef DartdartStreamDataCallback_tFunction =
     void Function(ffi.Pointer<ffi.UnsignedChar> data, int dataLength);
+
+/// One visualization packet: [channelCount] channels, each with [waveSamples]
+/// samples of the waveform and [fftSamples] FFT bins (0 when the kind leaves
+/// them out; the pointer of such a channel is then null).
+///
+/// Native platforms: the two pointer arrays and the samples are one block,
+/// allocated with malloc and starting at [waveDataPerChannel]. The receiver
+/// owns it, and frees it with flutter_recorder_nativeFree(waveDataPerChannel)
+/// once it has read it. The web delivers packets through
+/// _wasmRecorderVisualizationCallback instead, from the analyzer's buffers.
 typedef dartVisualizationCallback_t =
     ffi.Pointer<ffi.NativeFunction<dartVisualizationCallback_tFunction>>;
 typedef dartVisualizationCallback_tFunction =

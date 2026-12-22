@@ -1,3 +1,18 @@
+## 2.2.0 (22 Dec 2026)
+- fix: `stop()`, `setVisualizationEnabled(false)`, or enabling the visualization again with another window size, could deliver one packet of garbage to the visualization listeners, or crash.
+- fix: the app could freeze at a hot restart, or when its engine was destroyed, while the audio visualization was on (an ANR on Android).
+- fix: the app could crash at a hot restart, or when its engine was destroyed, while streaming or detecting silence; the stream chunks produced at that moment are no longer leaked.
+- fix: initializing the recorder right after a Flutter engine that used it was destroyed (a recreated Activity, add-to-app) could hang, crash, or leave the new recorder closed.
+- fix: a small memory leak at every `startRecording()`, and a possible crash when a device notification (a route change, an interruption) arrived during `deinit()`.
+- fix: `listCaptureDevices()` leaked about 3.5 KB at every call, and could write past its buffers when the system reported many devices (more than 50 on the web).
+- fix: with silence detection and `setSecondsOfAudioToWriteBefore()`, the seconds kept from before a sound are written over the following moments instead of all at once, which could drop audio, most of all with Ogg Opus recordings.
+- fix: `setSecondsOfAudioToWriteBefore()` with a very large or infinite value could crash the app. The value is now at most 60 seconds, and NaN or infinite values are ignored.
+- fix: an app that quit while the recorder was initialized, without calling `deinit()`, could crash on exit (macOS, Linux), or hang if it was capturing (Windows). A recording still open is now closed when the app quits, except on Windows.
+- improve: echo cancellation, Ogg Opus recording and streaming no longer allocate memory on the audio thread while capturing, which lowers the risk of dropouts.
+- fix: `stopStreamingData()` no longer drops the end of the stream: what is left comes as a last event, a shorter PCM chunk or the last Opus packets, also when `deinit()` follows at once. `setLoopback()` no longer ends and restarts the stream.
+- fix web: `getFilterParamNames()` returned wrong or empty names and corrupted memory; with the Auto Gain filter it could hang the page.
+- fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
+
 ## 2.1.1 (20 Dec 2026)
 - fix(aec): ignore non-finite filter parameters and lock getParamValue. Thanks to @vefose #73
 - fix: setting a filter parameter to NaN or infinity is now ignored. Before, the parameter could read back NaN, or go back to its default when the filter was added or the sample rate changed.

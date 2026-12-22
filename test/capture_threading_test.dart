@@ -1,6 +1,11 @@
+@Timeout(Duration(minutes: 10))
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+
+import 'helpers/native_harness.dart';
 
 /// The text of `src/capture.cpp` from [start] up to the `}` that closes the
 /// function, the first one at the start of a line.
@@ -90,15 +95,14 @@ void main() {
       const uses = {
         'void Capture::setSecondsOfAudioToWriteBefore(': ['circularBuffer'],
         'CaptureErrors Capture::startRecording(': [
-          'opusWriter.init(',
-          'wav.init(',
+          'this->recordingFormat = recordingFormat',
           'isRecording = true',
         ],
         'void Capture::setPauseRecording(': ['isRecordingPaused'],
         // The state of the silence detection is the audio thread's too, and
         // it reads the options of the detection at every callback.
         'void Capture::setSilenceDetection(': [
-          'is_silent = false',
+          'forgetSilence()',
           'isDetectingSilence = enable',
         ],
         'void Capture::setSilenceThresholdDb(': ['this->silenceThresholdDb ='],
@@ -153,8 +157,13 @@ void main() {
       final start = _function(source, 'CaptureErrors Capture::startRecording(');
       final closed = start.indexOf('closeRecording();');
       expect(closed, greaterThanOrEqualTo(0));
-      expect(start.indexOf('opusWriter.init('), greaterThan(closed));
-      expect(start.indexOf('wav.init('), greaterThan(closed));
+      // Opened before the lock is taken: until isRecording is set again the
+      // audio thread leaves the writers alone.
+      final locked = start.indexOf(recordLock);
+      for (final open in ['opusWriter.init(', 'wav.init(']) {
+        expect(start.indexOf(open), greaterThan(closed), reason: open);
+        expect(start.indexOf(open), lessThan(locked), reason: open);
+      }
 
       // The writer does the same for the ones that use it alone.
       final wav = File('src/wav.h').readAsStringSync();
@@ -169,25 +178,36 @@ void main() {
       }
     });
 
-    // The device is opened again when the loopback is switched. The streaming
-    // and the visualization went on, the recording was closed.
-    test('a recording stays open while the device is opened again', () {
+    // The device is opened again when the loopback is switched. The recording
+    // was closed; the stream was ended, its last chunk cut short, and started
+    // again. Both go on now.
+    test('a recording and the streaming stay open while the device is opened '
+        'again', () {
       final reinit = _function(source, 'CaptureErrors Capture::reinitDevice(');
-      final kept = reinit.indexOf('mKeepRecording = true;');
+      final kept = reinit.indexOf('mReopening = true;');
       final opened = reinit.indexOf('init(mFilters,');
       expect(kept, greaterThanOrEqualTo(0));
       expect(opened, greaterThan(kept));
-      expect(reinit.indexOf('mKeepRecording = false;'), greaterThan(opened));
-      // Without a device there is nothing to record from.
+      expect(reinit.indexOf('mReopening = false;'), greaterThan(opened));
+      expect(reinit, isNot(contains('startStreamingData(')));
+      // Without a device there is nothing to record or stream from.
       expect(
         reinit,
         contains(
-          RegExp(r'if \(err != captureNoError\) \{\s*closeRecording\(\);'),
+          RegExp(
+            r'if \(err != captureNoError\) \{\s*stopStreamingData\(\);'
+            r'\s*closeRecording\(\);',
+          ),
         ),
       );
+      final dispose = _function(source, 'void Capture::dispose(');
       expect(
-        _function(source, 'void Capture::dispose('),
-        contains(RegExp(r'if \(!mKeepRecording\)\s*closeRecording\(\);')),
+        dispose,
+        contains(RegExp(r'if \(!mReopening\)\s*stopStreamingData\(\);')),
+      );
+      expect(
+        dispose,
+        contains(RegExp(r'if \(!mReopening\)\s*closeRecording\(\);')),
       );
     });
 
@@ -205,7 +225,7 @@ void main() {
       final filters = File('src/filters/filters.cpp').readAsStringSync();
       const lock = 'std::lock_guard<FastMutex> lock(mutex);';
       const changes = {
-        'void Filters::setSampleRate(': 'std::swap(fo->filter, replacement);',
+        'void Filters::setFormat(': 'std::swap(fo->filter, replacement);',
         'CaptureErrors Filters::addFilter(': 'filters.push_back(',
         'CaptureErrors Filters::removeFilter(': 'filters.erase(',
       };
@@ -243,5 +263,103 @@ void main() {
       expect(built, greaterThanOrEqualTo(0));
       expect(init.indexOf('ma_device_init('), greaterThan(built));
     });
+  });
+
+  // The same, run: test/cpp/api_race_test.cpp calls the real audio callback
+  // on one thread and the C API on another. ThreadSanitizer reports any
+  // state the two touch without a lock; AddressSanitizer reports a stream
+  // chunk freed with the wrong function, and on Linux one never freed.
+  final unsupported = harnessUnsupportedReason();
+  for (final build in [HarnessBuild.thread, HarnessBuild.address]) {
+    group('api_race_test.cpp, ${build.name} build', () {
+      NativeHarness? harness;
+      late Directory files;
+
+      setUpAll(() async {
+        if (unsupported != null) return;
+        files = Directory.systemTemp.createTempSync('fr_api_race_');
+        harness = await NativeHarness.build(
+          'test/cpp/api_race_test.cpp',
+          build: build,
+        );
+      });
+
+      tearDownAll(() async {
+        await harness?.dispose();
+        if (unsupported == null) files.deleteSync(recursive: true);
+      });
+
+      for (final scenario in [
+        'callbacks',
+        'stream',
+        'record',
+        'filters',
+        'viz',
+      ]) {
+        test('$scenario: no report', () async {
+          if (unsupported != null) {
+            markTestSkipped(unsupported);
+            return;
+          }
+          final result = await harness!.run(
+            [scenario, '3', files.path],
+            environment: {
+              'TSAN_OPTIONS': 'halt_on_error=1',
+              'ASAN_OPTIONS':
+                  'alloc_dealloc_mismatch=1 '
+                  'detect_leaks=${Platform.isLinux ? 1 : 0}',
+            },
+          );
+          expect(result.exitCode, 0, reason: '$result');
+        });
+      }
+    });
+  }
+
+  // test/cpp/audio_thread_alloc_test.cpp counts what the thread inside the
+  // real audio callback allocates, from the first callback of each feature.
+  // Built with the flags of the build hook, without sanitizers: they replace
+  // the allocator.
+  group('audio_thread_alloc_test.cpp', () {
+    NativeHarness? harness;
+    late Directory files;
+
+    setUpAll(() async {
+      if (unsupported != null) return;
+      files = Directory.systemTemp.createTempSync('fr_alloc_');
+      harness = await NativeHarness.build(
+        'test/cpp/audio_thread_alloc_test.cpp',
+        build: HarnessBuild.release,
+      );
+    });
+
+    tearDownAll(() async {
+      await harness?.dispose();
+      if (unsupported == null) files.deleteSync(recursive: true);
+    });
+
+    for (final scenario in [
+      'nothing',
+      'autogain',
+      'echo',
+      'echo_reference',
+      'wav',
+      'opus',
+      'preroll_wav',
+      'preroll_opus',
+      'silence',
+      'visualization',
+      'stream_pcm',
+      'stream_opus',
+    ]) {
+      test('$scenario: the audio thread allocates nothing', () async {
+        if (unsupported != null) {
+          markTestSkipped(unsupported);
+          return;
+        }
+        final result = await harness!.run([scenario, files.path]);
+        expect(result.exitCode, 0, reason: '$result');
+      });
+    }
   });
 }

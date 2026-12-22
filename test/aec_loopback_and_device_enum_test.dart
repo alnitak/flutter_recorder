@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter_recorder/flutter_recorder.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'helpers/native_harness.dart';
+
 void main() {
   group('AEC, loopback, and device enumeration contracts', () {
     late String captureCpp;
@@ -68,9 +70,9 @@ void main() {
     test(
       'listCaptureDevices reuses mEnumContext and avoids AVAudioSession',
       () {
-        expect(captureH, contains('ma_context mEnumContext;'));
+        expect(captureH, contains('ma_context mEnumContext{};'));
         expect(captureH, contains('bool mEnumContextInited;'));
-        expect(captureH, contains('ma_device_id mCaptureDeviceId;'));
+        expect(captureH, contains('ma_device_id mCaptureDeviceId{};'));
 
         expect(captureCpp, contains('if (!mEnumContextInited)'));
         expect(
@@ -139,4 +141,31 @@ void main() {
       },
     );
   });
+
+  // The arrays are the caller's: the native side is told their size and
+  // stops at it.
+  test('the device list stops at the capacity it is given', () async {
+    final unsupported = harnessUnsupportedReason();
+    if (unsupported != null) {
+      markTestSkipped(unsupported);
+      return;
+    }
+    final harness = await NativeHarness.build(
+      'test/cpp/device_list_test.cpp',
+      build: HarnessBuild.address,
+    );
+    try {
+      final result = await harness.run(
+        const [],
+        environment: {
+          'ASAN_OPTIONS': Platform.isLinux
+              ? 'detect_leaks=1'
+              : 'detect_leaks=0',
+        },
+      );
+      expect(result.exitCode, 0, reason: '$result');
+    } finally {
+      await harness.dispose();
+    }
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }

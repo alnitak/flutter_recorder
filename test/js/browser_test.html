@@ -1,0 +1,156 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The multi-threaded WebAssembly module in a browser</title>
+<!--
+Runs one case (?case=<name>) with web/libflutter_recorder_plugin_mt.js on a
+cross-origin isolated page: the audio callback runs on the AudioWorklet
+thread, fed by the fake microphone of the browser. Posts {ok, skipped, detail}
+to /result. test/web_browser_test.dart serves it, opens it in Chrome and reads
+the result.
+-->
+<script>
+'use strict';
+const FULL_CHUNK = 2048 * 4; // bytes: 2048 frames, mono, f32
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Keeps the main thread busy, as a page that builds a heavy frame does. */
+function block(ms) {
+  const end = performance.now() + ms;
+  while (performance.now() < end) {}
+}
+
+class Skip extends Error {}
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+let recorder;
+/** The bytes of each stream event, in the order the web worker gets them. */
+let chunks = [];
+let aborted = null;
+
+async function load() {
+  await new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/web/libflutter_recorder_plugin_mt.js';
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('the glue did not load'));
+    document.head.append(script);
+  });
+  recorder = await RecorderModule({onAbort: (what) => { aborted = String(what); }});
+  self.RecorderModule = recorder;
+  recorder.wasmWorker = {
+    postMessage: (event) => {
+      if (event.message === 'streamDataCallback') chunks.push(event.data.length);
+    },
+  };
+}
+
+/** As recorder_web.dart calls it: default device, f32, 48 kHz, mono. */
+const init = () => recorder.ccall('flutter_recorder_init', 'number',
+    Array(6).fill('number'), [-1, 4, 48000, 1, 0, 0], {async: true});
+
+async function capture() {
+  check(await init() === 0, 'init failed');
+  recorder._flutter_recorder_setDartEventCallback(0, 0);
+  check(recorder._flutter_recorder_start() === 0, 'start failed');
+}
+
+/** Streams until the first chunk: without one there is no audio here. */
+async function waitForAudio() {
+  chunks = [];
+  recorder._flutter_recorder_startStreamingData(0);
+  for (let i = 0; i < 100 && chunks.length === 0; i++) await sleep(50);
+  recorder._flutter_recorder_stopStreamingData();
+  await sleep(100);
+  if (chunks.length === 0) throw new Skip('the browser gives no audio');
+}
+
+const cases = {
+  // The page is given back the main thread while the device opens.
+  async 'deinit while init is pending'() {
+    const pending = init();
+    recorder._flutter_recorder_deinit();
+    await pending;
+    recorder._flutter_recorder_deinit();
+    check(recorder._flutter_recorder_isInited() === 0, 'still initialized');
+    await capture();
+  },
+
+  async 'stop and deinit while setLoopback opens the device'() {
+    await capture();
+    recorder._flutter_recorder_setLoopback(1);
+    recorder._flutter_recorder_stop();
+    recorder._flutter_recorder_deinit();
+    for (let i = 0; i < 100 && !recorder._flutter_recorder_isInited(); i++) await sleep(20);
+    recorder._flutter_recorder_deinit();
+    recorder._flutter_recorder_setLoopback(0);
+    await capture();
+  },
+
+  // The main thread sends the end of the stream itself, while chunks posted
+  // by the audio thread wait for it.
+  async 'the end of a stream comes last'() {
+    await capture();
+    await waitForAudio();
+    let ends = 0;
+    for (let round = 0; round < 40 && ends < 8; round++) {
+      chunks = [];
+      recorder._flutter_recorder_startStreamingData(0);
+      await sleep(100 + Math.random() * 50);
+      block(60); // more than one chunk, 42.7 ms
+      recorder._flutter_recorder_stopStreamingData();
+      await sleep(100);
+      const end = chunks.findIndex((length) => length < FULL_CHUNK);
+      if (end < 0) continue; // the stream ended with a full chunk
+      ends++;
+      check(end === chunks.length - 1,
+          `round ${round}: the end is event ${end + 1} of ${chunks.length}`);
+    }
+    check(ends > 0, 'no stream ended with a short chunk');
+  },
+
+  // The device goes away while the end of its stream is held back.
+  async 'the end of a stream comes after deinit too'() {
+    await capture();
+    await waitForAudio();
+    let ends = 0;
+    for (let round = 0; round < 12 && ends < 3; round++) {
+      chunks = [];
+      recorder._flutter_recorder_startStreamingData(0);
+      await sleep(100 + Math.random() * 50);
+      block(60);
+      recorder._flutter_recorder_stopStreamingData();
+      recorder._flutter_recorder_deinit();
+      await sleep(150);
+      const end = chunks.findIndex((length) => length < FULL_CHUNK);
+      if (end >= 0) {
+        ends++;
+        check(end === chunks.length - 1,
+            `round ${round}: the end is event ${end + 1} of ${chunks.length}`);
+      }
+      await capture();
+    }
+    check(ends > 0, 'no stream ended with a short chunk');
+  },
+};
+
+(async () => {
+  const name = new URLSearchParams(location.search).get('case');
+  let result;
+  try {
+    check(self.crossOriginIsolated, 'the page is not cross-origin isolated');
+    await load();
+    await cases[name]();
+    result = {ok: true, skipped: false, detail: ''};
+  } catch (error) {
+    result = {ok: false, skipped: error instanceof Skip, detail: String(error)};
+  }
+  if (aborted !== null) {
+    result = {ok: false, skipped: false, detail: `the module aborted: ${aborted}`};
+  }
+  await fetch('/result', {method: 'POST', body: JSON.stringify(result)});
+})();
+</script>

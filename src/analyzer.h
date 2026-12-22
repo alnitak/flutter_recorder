@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -17,8 +18,13 @@
 ///
 /// Captures audio samples from the audio thread into a lock-free SPSC ring buffer,
 /// applies windowing (Blackman), runs real FFT transforms via PFFFT on a dedicated
-/// worker thread, applies frequency smoothing, and delivers double-buffered
-/// zero-copy pointers to Dart.
+/// worker thread, applies frequency smoothing, and delivers each window to Dart.
+///
+/// Native platforms: each packet is a copy in a block of its own, which Dart
+/// frees (see dartVisualizationCallback_t): Dart reads it after the call, when
+/// the analyzer may already be stopped. Web: the FFT runs in the audio
+/// callback and the main thread reads the analyzer's double buffers directly,
+/// for as long as the run that sent them is the current one (isRun()).
 class Analyzer {
  public:
   static constexpr int kMaxChannels = 8;
@@ -34,6 +40,11 @@ class Analyzer {
 
   /// Start or stop visualization.
   ///
+  /// Safe to call from several threads: the Dart thread, the platform thread
+  /// and the finalizer (through the callback retirement), and the teardown
+  /// thread all stop it. Never from the audio thread or the worker: stopping
+  /// waits for both.
+  ///
   /// [enabled] whether visualization is enabled.
   /// [windowSize] power of two from 128 to 8192 (default 256).
   /// [kind] wave only, FFT only, or wave and FFT.
@@ -45,6 +56,14 @@ class Analyzer {
       VisualizationKind kind = VISUALIZATION_WAVE_AND_FFT,
       int channel = VISUALIZATION_CHANNEL_MERGED,
       int captureChannels = 1);
+
+  /// Stop the visualization, unless Dart callbacks are registered.
+  ///
+  /// For the thread that has retired the callbacks of an engine and released
+  /// the callback gate: another engine may have registered its own since, and
+  /// enabled the visualization. Not with the gate held, see
+  /// setVisualizationEnabled().
+  void disableIfRetired();
 
   /// True if visualization is currently active.
   bool isVisualizationEnabled() const;
@@ -106,11 +125,21 @@ class Analyzer {
 
  private:
   void workerThreadFunc();
-  void processWindow(size_t readIdx, int nextPingPong);
+  bool processWindow(size_t readIdx, int nextPingPong);
   void computeFftMagnitudes(int channelIdx, int pingPong);
   void dispatchToDart(int pingPong);
   void cleanupBuffers();
+  void disableLocked();
 
+  // Held for the whole of setVisualizationEnabled() and disableIfRetired(),
+  // so that two threads cannot start or stop the worker, or free the buffers,
+  // at the same time. Never taken by the audio thread or the worker. Taken
+  // before the callback gate, never with it held.
+  std::mutex m_controlMutex;
+
+  // m_running and m_inFlightAudioCallbacks are the handshake between
+  // onAudioData() and disableLocked(): each thread writes one and then reads
+  // the other, which needs sequentially consistent operations on both.
   std::atomic<bool> m_running{false};
   std::atomic<bool> m_shouldStop{false};
   // Web: see tryBeginDispatch().
@@ -139,9 +168,16 @@ class Analyzer {
   ma_channel_converter m_channelConverter;
   std::vector<float> m_scratchConverted;
 
-  // SPSC Lock-free Ring Buffer per channel
-  std::vector<float> m_ringBuffer[kMaxChannels];
+  // Lock-free ring buffer per channel: one writer (the audio thread), one
+  // reader (the worker on native platforms). The writer does not wait for
+  // the reader, so it can come round to a window while the worker copies
+  // it. The samples are relaxed atomics, which makes that no data race, and
+  // the reader tells a window that was written over by m_writeLimit, as in
+  // a seqlock: the writer publishes the end of a block there before it
+  // writes the block, then the block in m_writeIndex once written.
+  std::unique_ptr<std::atomic<float>[]> m_ringBuffer[kMaxChannels];
   std::atomic<size_t> m_writeIndex{0};
+  std::atomic<size_t> m_writeLimit{0};
   std::atomic<size_t> m_readIndex{0};
 
   // SIMD Aligned processing buffers (per active channel)
@@ -155,7 +191,7 @@ class Analyzer {
   float *m_fftSmoothed[kMaxChannels]{nullptr};
   std::atomic<int> m_pingPongIndex{0};
 
-  // Pointers arrays passed to Dart callback
+  // Web only: the pointer arrays the main thread reads.
   const float *m_wavePtrsExport[kMaxChannels]{nullptr};
   const float *m_fftPtrsExport[kMaxChannels]{nullptr};
 

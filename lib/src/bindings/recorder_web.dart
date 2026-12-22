@@ -339,13 +339,19 @@ class RecorderWeb extends RecorderImpl {
   List<CaptureDevice> listCaptureDevices() {
     if (!_isModuleInstantiated()) return [];
 
-    /// allocate 50 device strings
-    final namesPtr = wasmMalloc(50 * 255);
-    final deviceIdPtr = wasmMalloc(50 * 4);
-    final isDefaultPtr = wasmMalloc(50 * 4);
-    final nDevicesPtr = wasmMalloc(4); // 4 bytes for an int
+    // Three arrays of pointers (4 bytes in wasm32), and one int.
+    final namesPtr = wasmMalloc(maxCaptureDevices * 4);
+    final deviceIdPtr = wasmMalloc(maxCaptureDevices * 4);
+    final isDefaultPtr = wasmMalloc(maxCaptureDevices * 4);
+    final nDevicesPtr = wasmMalloc(4);
 
-    wasmListCaptureDevices(namesPtr, deviceIdPtr, isDefaultPtr, nDevicesPtr);
+    wasmListCaptureDevices(
+      namesPtr,
+      deviceIdPtr,
+      isDefaultPtr,
+      nDevicesPtr,
+      maxCaptureDevices,
+    );
 
     final nDevices = wasmGetI32Value(nDevicesPtr, '*');
     final devices = <CaptureDevice>[];
@@ -587,16 +593,24 @@ class RecorderWeb extends RecorderImpl {
 
   @override
   List<String> getFilterParamNames(RecorderFilterType filterType) {
-    final namesPtr = wasmMalloc(4);
+    // An array of pointers (4 bytes in wasm32), one for each parameter, and
+    // one int.
+    final capacity = filterType.numParameters;
+    final namesPtr = wasmMalloc(capacity * 4);
     final paramsCountPtr = wasmMalloc(4);
-    wasmGetFilterParamNames(filterType.value, namesPtr, paramsCountPtr);
-    final namesPtr2 = wasmGetI32Value(namesPtr, '*');
+    wasmGetFilterParamNames(
+      filterType.value,
+      namesPtr,
+      paramsCountPtr,
+      capacity,
+    );
     final paramsCount = wasmGetI32Value(paramsCountPtr, '*');
     final names = <String>[];
     for (var i = 0; i < paramsCount; i++) {
-      final namePtr = wasmGetI32Value(namesPtr2 + i * 4, '*');
-      final name = wasmUtf8ToString(namePtr);
-      names.add(name);
+      final namePtr = wasmGetI32Value(namesPtr + i * 4, '*');
+      names.add(wasmUtf8ToString(namePtr));
+      // Each name was allocated by the module.
+      wasmFree(namePtr);
     }
     wasmFree(namesPtr);
     wasmFree(paramsCountPtr);

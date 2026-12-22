@@ -17,7 +17,10 @@
 //              leaves no NaN in the bins;
 //   range      setMinMaxDecibels ignores a NaN or infinite value and a
 //              minimum that is not below the maximum, and applies a good
-//              range.
+//              range;
+//   mismatch   a block with no channels or fewer is ignored, and one with
+//              another number of channels than the visualization was enabled
+//              with is merged without reading past its end.
 //
 // No audio device, no assets. The analyzer's worker thread is real, so each
 // case waits (with a timeout) for the packets it expects.
@@ -57,6 +60,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -114,6 +118,16 @@ void onPacket(int channelCount, const float **, int waveSamples,
     std::lock_guard<std::mutex> l(gMutex);
     gPackets.push_back(std::move(p));
 }
+
+#ifndef __EMSCRIPTEN__
+/// Native packets are blocks the receiver frees (dartVisualizationCallback_t).
+void onNativePacket(int channelCount, const float **waveDataPerChannel, int waveSamples,
+                    const float **fftDataPerChannel, int fftSamples)
+{
+    onPacket(channelCount, waveDataPerChannel, waveSamples, fftDataPerChannel, fftSamples);
+    std::free(const_cast<float **>(waveDataPerChannel));
+}
+#endif
 
 #ifdef __EMSCRIPTEN__
 extern "C" EMSCRIPTEN_KEEPALIVE void analyzerTestOnPacket(
@@ -209,7 +223,9 @@ const double kSteadyDb = 20 * std::log10(kAmp / 2 * 0.42);
 
 void enable(Analyzer &a, int channel = VISUALIZATION_CHANNEL_MERGED, int captureChannels = 1)
 {
-    a.setDataCallback(onPacket);
+#ifndef __EMSCRIPTEN__
+    a.setDataCallback(onNativePacket);
+#endif
     a.setMinMaxDecibels(kMinDb, kMaxDb);
     CHECK(a.setVisualizationEnabled(true, kWindow, VISUALIZATION_FFT, channel, captureChannels) ==
               captureNoError,
@@ -450,6 +466,27 @@ void caseRange()
     std::printf("    a NaN, infinite or inverted range changes nothing\n");
 }
 
+void caseChannelMismatch()
+{
+    Analyzer a;
+    a.setSmoothing(0.f, 0.f);
+    enable(a, VISUALIZATION_CHANNEL_MERGED, 4);
+
+    auto stereo = tone({kAmp, kAmp});
+    a.onAudioData(stereo.data(), kWindow, 0);
+    a.onAudioData(stereo.data(), kWindow, -1);
+
+    Packet p;
+    if (!feed(a, stereo, 2, p))
+        return;
+    CHECK(p.channels == 1, "merged channels: %d", p.channels);
+    const float expected = normalized(kSteadyDb);
+    CHECK(std::fabs(p.bins[0][kBin] - expected) < 0.01f,
+          "merged 2ch on 4ch analyzer peak bin %d: %f vs %f",
+          kBin, p.bins[0][kBin], expected);
+    std::printf("    mismatched and non-positive channel counts stay in bounds\n");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -472,6 +509,7 @@ int main(int argc, char **argv)
         {"smoothing", caseSmoothing},
         {"nonfinite", caseNonFinite},
         {"range", caseRange},
+        {"mismatch", caseChannelMismatch},
     };
     const char *only = argc > 1 ? argv[1] : nullptr;
     int ran = 0;

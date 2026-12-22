@@ -1404,12 +1404,12 @@ function checkIncomingModuleAPI() {
 }
 
 var ASM_CONSTS = {
-  87408: ($0, $1, $2, $3, $4) => {
+  86856: ($0, $1, $2, $3, $4) => {
     if (typeof _wasmRecorderVisualizationCallback === "function") {
       _wasmRecorderVisualizationCallback($0, $1, $2, $3, $4);
     }
   },
-  87534: ($0, $1, $2, $3, $4, $5) => {
+  86982: ($0, $1, $2, $3, $4, $5) => {
     const mimeType = UTF8ToString($3);
     const blob = new Blob([ new Uint8Array(HEAPU8.subarray($0, $0 + $1)) ], {
       type: mimeType
@@ -1441,7 +1441,7 @@ var ASM_CONSTS = {
       download();
     });
   },
-  88363: () => {
+  87811: () => {
     if (!RecorderModule.wasmWorker) {
       var workerUri = "assets/packages/flutter_recorder/web/worker.dart.js";
       RecorderModule.wasmWorker = new Worker(workerUri);
@@ -1450,7 +1450,7 @@ var ASM_CONSTS = {
       console.log("EM_ASM web worker already created!");
     }
   },
-  88677: ($0, $1, $2) => {
+  88125: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1461,7 +1461,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  88863: ($0, $1, $2) => {
+  88311: ($0, $1, $2) => {
     if (RecorderModule.wasmWorker) {
       const audioDataArray = new Uint8Array(RecorderModule.HEAPU8.subarray($1, $1 + $2));
       RecorderModule.wasmWorker.postMessage({
@@ -1472,7 +1472,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89126: ($0, $1) => {
+  88574: ($0, $1) => {
     if (RecorderModule.wasmWorker) {
       RecorderModule.wasmWorker.postMessage({
         message: UTF8ToString($0),
@@ -1482,7 +1482,7 @@ var ASM_CONSTS = {
       console.error("Worker not found.");
     }
   },
-  89293: ($0, $1, $2, $3, $4) => {
+  88741: ($0, $1, $2, $3, $4) => {
     if (typeof window === "undefined" || (window.AudioContext || window.webkitAudioContext) === undefined) {
       return 0;
     }
@@ -1554,7 +1554,7 @@ var ASM_CONSTS = {
     window.flutter_recorder_miniaudio.referenceCount += 1;
     return 1;
   },
-  91471: () => {
+  90919: () => {
     if (typeof (window.flutter_recorder_miniaudio) !== "undefined") {
       window.flutter_recorder_miniaudio.unlock_event_types.map(function(event_type) {
         document.removeEventListener(event_type, window.flutter_recorder_miniaudio.unlock, true);
@@ -1565,8 +1565,8 @@ var ASM_CONSTS = {
       }
     }
   },
-  91775: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
-  91879: () => {
+  91223: () => (navigator.mediaDevices !== undefined && navigator.mediaDevices.getUserMedia !== undefined),
+  91327: () => {
     try {
       var temp = new (window.AudioContext || window.webkitAudioContext);
       var sampleRate = temp.sampleRate;
@@ -1576,7 +1576,7 @@ var ASM_CONSTS = {
       return 0;
     }
   },
-  92050: ($0, $1, $2, $3, $4, $5) => {
+  91498: ($0, $1, $2, $3, $4, $5) => {
     var deviceType = $0;
     var channels = $1;
     var sampleRate = $2;
@@ -1647,8 +1647,8 @@ var ASM_CONSTS = {
     device.pDevice = pDevice;
     return window.flutter_recorder_miniaudio.track_device(device);
   },
-  94927: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
-  95e3: $0 => {
+  94375: $0 => window.flutter_recorder_miniaudio.get_device_by_index($0).webaudio.sampleRate,
+  94448: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     if (device.scriptNode !== undefined) {
       device.scriptNode.onaudioprocess = function(e) {};
@@ -1663,15 +1663,15 @@ var ASM_CONSTS = {
     device.webaudio = undefined;
     device.pDevice = undefined;
   },
-  95400: $0 => {
+  94848: $0 => {
     window.flutter_recorder_miniaudio.untrack_device_by_index($0);
   },
-  95450: $0 => {
+  94898: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.resume();
     device.state = window.flutter_recorder_miniaudio.device_state.started;
   },
-  95589: $0 => {
+  95037: $0 => {
     var device = window.flutter_recorder_miniaudio.get_device_by_index($0);
     device.webaudio.suspend();
     device.state = window.flutter_recorder_miniaudio.device_state.stopped;
@@ -1679,6 +1679,8 @@ var ASM_CONSTS = {
 };
 
 // Imports from the Wasm binary.
+var _malloc = Module["_malloc"] = makeInvalidEarlyAccess("_malloc");
+
 var _free = Module["_free"] = makeInvalidEarlyAccess("_free");
 
 var _flutter_recorder_createWorkerInWasm = Module["_flutter_recorder_createWorkerInWasm"] = makeInvalidEarlyAccess("_flutter_recorder_createWorkerInWasm");
@@ -1718,8 +1720,6 @@ var _flutter_recorder_retireDartCallbacksFinalizer = Module["_flutter_recorder_r
 var _flutter_recorder_nativeFree = Module["_flutter_recorder_nativeFree"] = makeInvalidEarlyAccess("_flutter_recorder_nativeFree");
 
 var _flutter_recorder_listCaptureDevices = Module["_flutter_recorder_listCaptureDevices"] = makeInvalidEarlyAccess("_flutter_recorder_listCaptureDevices");
-
-var _malloc = Module["_malloc"] = makeInvalidEarlyAccess("_malloc");
 
 var _flutter_recorder_freeListCaptureDevices = Module["_flutter_recorder_freeListCaptureDevices"] = makeInvalidEarlyAccess("_flutter_recorder_freeListCaptureDevices");
 
@@ -1824,6 +1824,7 @@ var __indirect_function_table = makeInvalidEarlyAccess("__indirect_function_tabl
 var wasmMemory = makeInvalidEarlyAccess("wasmMemory");
 
 function assignWasmExports(wasmExports) {
+  assert(typeof wasmExports["malloc"] != "undefined", "missing Wasm export: malloc");
   assert(typeof wasmExports["free"] != "undefined", "missing Wasm export: free");
   assert(typeof wasmExports["flutter_recorder_createWorkerInWasm"] != "undefined", "missing Wasm export: flutter_recorder_createWorkerInWasm");
   assert(typeof wasmExports["_Z41flutter_recorder_sendSilenceEventToWorkerPKcbf"] != "undefined", "missing Wasm export: _Z41flutter_recorder_sendSilenceEventToWorkerPKcbf");
@@ -1844,7 +1845,6 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["flutter_recorder_retireDartCallbacksFinalizer"] != "undefined", "missing Wasm export: flutter_recorder_retireDartCallbacksFinalizer");
   assert(typeof wasmExports["flutter_recorder_nativeFree"] != "undefined", "missing Wasm export: flutter_recorder_nativeFree");
   assert(typeof wasmExports["flutter_recorder_listCaptureDevices"] != "undefined", "missing Wasm export: flutter_recorder_listCaptureDevices");
-  assert(typeof wasmExports["malloc"] != "undefined", "missing Wasm export: malloc");
   assert(typeof wasmExports["flutter_recorder_freeListCaptureDevices"] != "undefined", "missing Wasm export: flutter_recorder_freeListCaptureDevices");
   assert(typeof wasmExports["flutter_recorder_init"] != "undefined", "missing Wasm export: flutter_recorder_init");
   assert(typeof wasmExports["flutter_recorder_deinit"] != "undefined", "missing Wasm export: flutter_recorder_deinit");
@@ -1895,6 +1895,7 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports["emscripten_stack_get_current"] != "undefined", "missing Wasm export: emscripten_stack_get_current");
   assert(typeof wasmExports["memory"] != "undefined", "missing Wasm export: memory");
   assert(typeof wasmExports["__indirect_function_table"] != "undefined", "missing Wasm export: __indirect_function_table");
+  _malloc = Module["_malloc"] = createExportWrapper("malloc", wasmExports["malloc"], 1);
   _free = Module["_free"] = createExportWrapper("free", wasmExports["free"], 1);
   _flutter_recorder_createWorkerInWasm = Module["_flutter_recorder_createWorkerInWasm"] = createExportWrapper("flutter_recorder_createWorkerInWasm", wasmExports["flutter_recorder_createWorkerInWasm"], 0);
   __Z41flutter_recorder_sendSilenceEventToWorkerPKcbf = Module["__Z41flutter_recorder_sendSilenceEventToWorkerPKcbf"] = createExportWrapper("_Z41flutter_recorder_sendSilenceEventToWorkerPKcbf", wasmExports["_Z41flutter_recorder_sendSilenceEventToWorkerPKcbf"], 3);
@@ -1914,8 +1915,7 @@ function assignWasmExports(wasmExports) {
   _flutter_recorder_requestEngineTeardownForEngine = Module["_flutter_recorder_requestEngineTeardownForEngine"] = createExportWrapper("flutter_recorder_requestEngineTeardownForEngine", wasmExports["flutter_recorder_requestEngineTeardownForEngine"], 1);
   _flutter_recorder_retireDartCallbacksFinalizer = Module["_flutter_recorder_retireDartCallbacksFinalizer"] = createExportWrapper("flutter_recorder_retireDartCallbacksFinalizer", wasmExports["flutter_recorder_retireDartCallbacksFinalizer"], 1);
   _flutter_recorder_nativeFree = Module["_flutter_recorder_nativeFree"] = createExportWrapper("flutter_recorder_nativeFree", wasmExports["flutter_recorder_nativeFree"], 1);
-  _flutter_recorder_listCaptureDevices = Module["_flutter_recorder_listCaptureDevices"] = createExportWrapper("flutter_recorder_listCaptureDevices", wasmExports["flutter_recorder_listCaptureDevices"], 4);
-  _malloc = Module["_malloc"] = createExportWrapper("malloc", wasmExports["malloc"], 1);
+  _flutter_recorder_listCaptureDevices = Module["_flutter_recorder_listCaptureDevices"] = createExportWrapper("flutter_recorder_listCaptureDevices", wasmExports["flutter_recorder_listCaptureDevices"], 5);
   _flutter_recorder_freeListCaptureDevices = Module["_flutter_recorder_freeListCaptureDevices"] = createExportWrapper("flutter_recorder_freeListCaptureDevices", wasmExports["flutter_recorder_freeListCaptureDevices"], 4);
   _flutter_recorder_init = Module["_flutter_recorder_init"] = createExportWrapper("flutter_recorder_init", wasmExports["flutter_recorder_init"], 6);
   _flutter_recorder_deinit = Module["_flutter_recorder_deinit"] = createExportWrapper("flutter_recorder_deinit", wasmExports["flutter_recorder_deinit"], 0);
@@ -1942,7 +1942,7 @@ function assignWasmExports(wasmExports) {
   _flutter_recorder_isFilterActive = Module["_flutter_recorder_isFilterActive"] = createExportWrapper("flutter_recorder_isFilterActive", wasmExports["flutter_recorder_isFilterActive"], 1);
   _flutter_recorder_addFilter = Module["_flutter_recorder_addFilter"] = createExportWrapper("flutter_recorder_addFilter", wasmExports["flutter_recorder_addFilter"], 1);
   _flutter_recorder_removeFilter = Module["_flutter_recorder_removeFilter"] = createExportWrapper("flutter_recorder_removeFilter", wasmExports["flutter_recorder_removeFilter"], 1);
-  _flutter_recorder_getFilterParamNames = Module["_flutter_recorder_getFilterParamNames"] = createExportWrapper("flutter_recorder_getFilterParamNames", wasmExports["flutter_recorder_getFilterParamNames"], 3);
+  _flutter_recorder_getFilterParamNames = Module["_flutter_recorder_getFilterParamNames"] = createExportWrapper("flutter_recorder_getFilterParamNames", wasmExports["flutter_recorder_getFilterParamNames"], 4);
   _flutter_recorder_setFilterParams = Module["_flutter_recorder_setFilterParams"] = createExportWrapper("flutter_recorder_setFilterParams", wasmExports["flutter_recorder_setFilterParams"], 3);
   _flutter_recorder_getFilterParams = Module["_flutter_recorder_getFilterParams"] = createExportWrapper("flutter_recorder_getFilterParams", wasmExports["flutter_recorder_getFilterParams"], 2);
   _flutter_recorder_feedPlaybackData = Module["_flutter_recorder_feedPlaybackData"] = createExportWrapper("flutter_recorder_feedPlaybackData", wasmExports["flutter_recorder_feedPlaybackData"], 4);
