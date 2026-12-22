@@ -12,7 +12,8 @@
 //   frames    with a size that is a whole number of frames, what is dropped
 //             is whole frames: the first value popped is of the first channel;
 //   empty     a buffer of size 0 takes pushes and pops and holds nothing;
-//   model     random pushes and pops give what a std::deque gives.
+//   model     random pushes, pops and cuts of the newest values give what a
+//             std::deque gives.
 //
 // Build and run from the flutter_recorder repository root with:
 //
@@ -167,6 +168,13 @@ static void testModel()
                 model.insert(model.end(), values.begin(), values.end());
                 while (model.size() > size)
                     model.pop_front();
+            }
+            else if (next(4) == 0)
+            {
+                const unsigned int kept = next(size + 2);
+                buffer.keepOldest(kept);
+                if (model.size() > kept)
+                    model.resize(kept);
             }
             else
             {

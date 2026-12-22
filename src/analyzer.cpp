@@ -241,6 +241,17 @@ CaptureErrors Analyzer::setVisualizationEnabled(
   return captureNoError;
 }
 
+void Analyzer::disableIfRetired() {
+  // An engine enables the visualization after it has registered, and enabling
+  // waits for this lock: with no registration here, what runs is what the
+  // retired one left.
+  std::lock_guard<std::mutex> lock(m_controlMutex);
+  if (dart_callbacks::currentGeneration() != dart_callbacks::kNoGeneration) {
+    return;
+  }
+  disableLocked();
+}
+
 void Analyzer::disableLocked() {
   if (!m_running.load(std::memory_order_seq_cst)) {
     return;

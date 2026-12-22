@@ -98,6 +98,18 @@ static void sendRestOfStream(std::vector<unsigned char> *buffer,
 /// or replace the buffer.
 FastMutex recordMutex;
 
+/// Starts the silence detection again from no silence, with no sound that
+/// ended the one going on: what was kept of it is dropped. The audio owed to
+/// the file, which comes before it in the buffer, stays there. What is
+/// recorded next goes behind it, and [pre_roll_owed] counts everything the
+/// buffer holds. Called with [recordMutex] held.
+static void forgetSilence() {
+  if (delayed_silence_started && circularBuffer)
+    circularBuffer->keepOldest((unsigned int)pre_roll_owed);
+  is_silent = false;
+  delayed_silence_started = false;
+}
+
 static CaptureErrors setAndroidInputPreset(ma_device_config *config,
                                            int androidInputPreset) {
   switch (androidInputPreset) {
@@ -516,8 +528,7 @@ CaptureErrors Capture::init(Filters *filters, int deviceID, PCMFormat pcmFormat,
   // A new capture starts from no silence.
   {
     std::lock_guard<FastMutex> lock(recordMutex);
-    is_silent = false;
-    delayed_silence_started = false;
+    forgetSilence();
   }
 
   mFilters = filters;
@@ -780,11 +791,10 @@ void Capture::setSilenceDetection(bool enable) {
   // The audio thread reads and changes the state of the detection with this
   // lock held.
   std::lock_guard<FastMutex> lock(recordMutex);
-  // Start from no silence: what was left by an earlier detection is old.
-  if (enable && !isDetectingSilence) {
-    is_silent = false;
-    delayed_silence_started = false;
-  }
+  // Turned on, it starts from no silence; turned off, a silence going on
+  // ends here, and the recording goes on.
+  if (enable != isDetectingSilence)
+    forgetSilence();
   this->isDetectingSilence = enable;
 }
 

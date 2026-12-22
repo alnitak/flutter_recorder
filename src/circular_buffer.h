@@ -112,6 +112,16 @@ public:
         currentSize -= numValues;
     }
 
+    /// Keeps the [numValues] oldest values and drops the ones that came
+    /// after them. Allocates nothing.
+    void keepOldest(unsigned int numValues)
+    {
+        if (maxSize == 0 || numValues >= currentSize)
+            return;
+        currentSize = numValues;
+        tail = (head + numValues) % maxSize;
+    }
+
     /// Drops every value. Allocates nothing.
     void clear()
     {

@@ -57,6 +57,14 @@ class Analyzer {
       int channel = VISUALIZATION_CHANNEL_MERGED,
       int captureChannels = 1);
 
+  /// Stop the visualization, unless Dart callbacks are registered.
+  ///
+  /// For the thread that has retired the callbacks of an engine and released
+  /// the callback gate: another engine may have registered its own since, and
+  /// enabled the visualization. Not with the gate held, see
+  /// setVisualizationEnabled().
+  void disableIfRetired();
+
   /// True if visualization is currently active.
   bool isVisualizationEnabled() const;
 
@@ -123,9 +131,10 @@ class Analyzer {
   void cleanupBuffers();
   void disableLocked();
 
-  // Held for the whole of setVisualizationEnabled(), so that two threads
-  // cannot start or stop the worker, or free the buffers, at the same time.
-  // Never taken by the audio thread or the worker.
+  // Held for the whole of setVisualizationEnabled() and disableIfRetired(),
+  // so that two threads cannot start or stop the worker, or free the buffers,
+  // at the same time. Never taken by the audio thread or the worker. Taken
+  // before the callback gate, never with it held.
   std::mutex m_controlMutex;
 
   // m_running and m_inFlightAudioCallbacks are the handshake between

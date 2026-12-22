@@ -828,6 +828,7 @@ enum class Action
     resume,       // setPauseRecording(false)
     sameSeconds,  // setSecondsOfAudioToWriteBefore() with the same value
     detectionOff, // setSilenceDetection(false)
+    reopen,       // the device closed and opened again, as setLoopback() does
 };
 
 struct Phases
@@ -863,7 +864,7 @@ static bool recordPhases(const Phases &p, std::string &path, std::vector<float> 
         loud.insert(loud.end(), run.second, run.first);
     const long total = (long)loud.size();
     std::vector<std::vector<float>> given;
-    std::vector<bool> paused(total, false), detecting(total, true);
+    std::vector<bool> paused(total, false), detecting(total, true), reopened(total, false);
     bool isPaused = false, isDetecting = true;
     long k = 0, end = total;
     maxGrowth = 0;
@@ -885,6 +886,10 @@ static bool recordPhases(const Phases &p, std::string &path, std::vector<float> 
             case Action::resume: gCapture.setPauseRecording(false); isPaused = false; break;
             case Action::sameSeconds: gCapture.setSecondsOfAudioToWriteBefore(p.secondsBefore); break;
             case Action::detectionOff: gCapture.setSilenceDetection(false); isDetecting = false; break;
+            case Action::reopen:
+                CHECK(gCapture.reinitDevice() == captureNoError, "the device did not open again");
+                reopened[gCallback] = true;
+                break;
             }
         }
         if (stop)
@@ -910,12 +915,15 @@ static bool recordPhases(const Phases &p, std::string &path, std::vector<float> 
     // A callback is in a silence from the one that reported it to the one
     // that reported the sound. A silence that ends gives its last seconds,
     // up to the size of the buffer; the sound gives everything, except
-    // while paused.
+    // while paused. A silence that ends with no sound, because the detection
+    // is turned off or starts again with the device, gives nothing.
     std::vector<bool> silent(end, false);
     bool now = false;
     size_t e = 0;
     for (long c = 0; c < end; c++)
     {
+        if (reopened[c])
+            now = false;
         while (e < gEvents.size() && gEvents[e].callback <= c)
             now = gEvents[e++].silent;
         silent[c] = now && detecting[c];
@@ -925,6 +933,8 @@ static bool recordPhases(const Phases &p, std::string &path, std::vector<float> 
     std::vector<float> quiet;
     for (long c = 0; c < end; c++)
     {
+        if (reopened[c] || !detecting[c])
+            quiet.clear();
         if (silent[c])
         {
             if (!paused[c])
@@ -997,6 +1007,18 @@ static void testPreRoll()
 
     p.actions = {{soundAt + 30, Action::detectionOff}};
     checkPhases(p, "silence detection off before the 5 s kept are written");
+
+    // The same with a second silence going on, which is kept behind the
+    // seconds that are still being written.
+    p.runs = {{true, 6}, {false, 600}, {true, 20}, {false, 60}, {true, 400}};
+    p.actions = {{soundAt + 50, Action::detectionOff}};
+    checkPhases(p, "silence detection off in a silence, before the 5 s kept are written");
+
+    p.actions = {{soundAt + 50, Action::reopen}};
+    checkPhases(p, "the device opened again in a silence, before the 5 s kept are written");
+
+    p.actions = {{606 - 100, Action::detectionOff}};
+    checkPhases(p, "silence detection off in a silence, nothing left to write");
 
     p.actions = {};
     p.secondsBefore = 1000.0f; // the maximum: the 6 s of silence

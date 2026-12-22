@@ -30,14 +30,28 @@ void main() {
       // the worker is reading (that pair is a separate item), which
       // ThreadSanitizer would report.
       final feedUs = build == HarnessBuild.thread ? '5000' : '200';
-      for (final mode in ['engine', 'all', 'finalizer', 'concurrent']) {
-        test('$mode: no deadlock, the visualization ends stopped', () async {
+      for (final mode in [
+        'engine',
+        'all',
+        'finalizer',
+        'concurrent',
+        'handover',
+      ]) {
+        final what = mode == 'handover'
+            ? 'the next engine keeps its visualization'
+            : 'no deadlock, the visualization ends stopped';
+        // The retirement and the next engine meet in one round out of some
+        // hundreds.
+        final rounds = mode == 'handover' && build == HarnessBuild.plain
+            ? '600'
+            : '150';
+        test('$mode: $what', () async {
           if (unsupported != null) {
             markTestSkipped(unsupported);
             return;
           }
           final result = await harness!.run(
-            [mode, '150', feedUs, '1'],
+            [mode, rounds, feedUs, '1'],
             environment: const {
               'TSAN_OPTIONS': 'halt_on_error=1 second_deadlock_stack=1',
             },

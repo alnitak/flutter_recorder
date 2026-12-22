@@ -102,7 +102,7 @@ void main() {
         // The state of the silence detection is the audio thread's too, and
         // it reads the options of the detection at every callback.
         'void Capture::setSilenceDetection(': [
-          'is_silent = false',
+          'forgetSilence()',
           'isDetectingSilence = enable',
         ],
         'void Capture::setSilenceThresholdDb(': ['this->silenceThresholdDb ='],

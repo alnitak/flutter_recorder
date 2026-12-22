@@ -2,6 +2,7 @@
 // ignore_for_file: avoid_positional_boolean_parameters, public_member_api_docs
 
 import 'dart:ffi' as ffi;
+import 'dart:isolate' show RawReceivePort;
 import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
 
@@ -80,19 +81,22 @@ class RecorderFfi extends RecorderImpl {
     ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
     int waveSamples,
     ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
-    int fftSamples,
-  ) {
+    int fftSamples, {
+    required bool deliver,
+  }) {
     // The packet is a block of its own (see dartVisualizationCallback_t in
     // src/enums.h): this callback runs after the native call has returned,
     // when the analyzer may have been stopped. Copy it, then free it.
     try {
-      _deliverVisualizationPacket(
-        channelCount,
-        waveDataPerChannel,
-        waveSamples,
-        fftDataPerChannel,
-        fftSamples,
-      );
+      if (deliver) {
+        _deliverVisualizationPacket(
+          channelCount,
+          waveDataPerChannel,
+          waveSamples,
+          fftDataPerChannel,
+          fftSamples,
+        );
+      }
     } finally {
       if (waveDataPerChannel != ffi.nullptr) {
         bindings.flutter_recorder_nativeFree(waveDataPerChannel.cast());
@@ -168,14 +172,36 @@ class RecorderFfi extends RecorderImpl {
       _isolateFinalizer.detach(_lifecycleToken!);
       _lifecycleToken = null;
     }
-    nativeSilenceChangedCallable?.close();
+    _closeAfterQueuedCalls([
+      ?nativeSilenceChangedCallable,
+      ?nativeStreamDataCallable,
+      ?nativeVisualizationCallable,
+      ?nativeDeviceNotificationCallable,
+    ]);
     nativeSilenceChangedCallable = null;
-    nativeStreamDataCallable?.close();
     nativeStreamDataCallable = null;
-    nativeVisualizationCallable?.close();
     nativeVisualizationCallable = null;
-    nativeDeviceNotificationCallable?.close();
     nativeDeviceNotificationCallable = null;
+  }
+
+  /// Closes [callables], which native code no longer calls, once the calls it
+  /// has already made have run.
+  ///
+  /// Each call waits as a message to this isolate, and closing its callable
+  /// drops it: with it goes the end of a stream, and the memory of every
+  /// chunk and packet, which only the Dart callback frees. The message sent
+  /// here is behind them.
+  void _closeAfterQueuedCalls(List<ffi.NativeCallable<Function>> callables) {
+    if (callables.isEmpty) return;
+    final port = RawReceivePort();
+    port
+      ..handler = (Object? _) {
+        port.close();
+        for (final callable in callables) {
+          callable.close();
+        }
+      }
+      ..sendPort.send(null);
   }
 
   @override
@@ -202,10 +228,18 @@ class RecorderFfi extends RecorderImpl {
   Future<void> setDartEventCallbacks() async {
     disposeNativeCallables();
 
+    // The registration made here. Its calls still queued when it is retired
+    // run after: the audio of a stream is delivered, everything else is
+    // dropped.
+    final registration = _IsolateLifecycleToken();
+    bool isLive() => identical(_lifecycleToken, registration);
+
     nativeSilenceChangedCallable =
         ffi.NativeCallable<
           bindings.dartSilenceChangedCallback_tFunction
-        >.listener(_silenceChangedCallback);
+        >.listener((bool isSilent, double energyDb) {
+          if (isLive()) _silenceChangedCallback(isSilent, energyDb);
+        });
 
     nativeStreamDataCallable =
         ffi.NativeCallable<bindings.dartStreamDataCallback_tFunction>.listener(
@@ -215,12 +249,29 @@ class RecorderFfi extends RecorderImpl {
     nativeVisualizationCallable =
         ffi.NativeCallable<
           bindings.dartVisualizationCallback_tFunction
-        >.listener(_visualizationDataCallback);
+        >.listener((
+          int channelCount,
+          ffi.Pointer<ffi.Pointer<ffi.Float>> waveDataPerChannel,
+          int waveSamples,
+          ffi.Pointer<ffi.Pointer<ffi.Float>> fftDataPerChannel,
+          int fftSamples,
+        ) {
+          _visualizationDataCallback(
+            channelCount,
+            waveDataPerChannel,
+            waveSamples,
+            fftDataPerChannel,
+            fftSamples,
+            deliver: isLive(),
+          );
+        });
 
     nativeDeviceNotificationCallable =
         ffi.NativeCallable<
           bindings.dartDeviceNotificationCallback_tFunction
-        >.listener(_deviceNotificationCallback);
+        >.listener((int eventType) {
+          if (isLive()) _deviceNotificationCallback(eventType);
+        });
 
     bindings.flutter_recorder_setDartEventCallbackForEngine(
       nativeSilenceChangedCallable!.nativeFunction,
@@ -236,11 +287,11 @@ class RecorderFfi extends RecorderImpl {
       currentEngineId,
     );
 
-    _lifecycleToken = _IsolateLifecycleToken();
+    _lifecycleToken = registration;
     _isolateFinalizer.attach(
-      _lifecycleToken!,
+      registration,
       ffi.Pointer.fromAddress(currentEngineId),
-      detach: _lifecycleToken,
+      detach: registration,
     );
   }
 

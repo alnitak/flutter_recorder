@@ -144,8 +144,9 @@ interface class Recorder {
   /// [startStreamingData] starts another stream in its place, what is left
   /// comes as a last event, a shorter PCM chunk or the last Opus packets
   /// padded with silence, before any event of the new stream. It arrives
-  /// after the call returns. [deinit] without [stopStreamingData] first
-  /// drops it. [setLoopback] does not end the stream.
+  /// after the call returns, also when [deinit] follows [stopStreamingData]
+  /// at once. [deinit] without [stopStreamingData] first drops it.
+  /// [setLoopback] does not end the stream.
   Stream<AudioDataContainer> get uint8ListStream =>
       _recorder.impl.uint8ListStream;
 

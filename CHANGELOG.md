@@ -9,7 +9,7 @@
 - fix: `setSecondsOfAudioToWriteBefore()` with a very large or infinite value could crash the app. The value is now at most 60 seconds, and NaN or infinite values are ignored.
 - fix: an app that quit while the recorder was initialized, without calling `deinit()`, could crash on exit (macOS, Linux), or hang if it was capturing (Windows). A recording still open is now closed when the app quits, except on Windows.
 - improve: echo cancellation, Ogg Opus recording and streaming no longer allocate memory on the audio thread while capturing, which lowers the risk of dropouts.
-- fix: `stopStreamingData()` no longer drops the end of the stream: what is left comes as a last event, a shorter PCM chunk or the last Opus packets. `setLoopback()` no longer ends and restarts the stream.
+- fix: `stopStreamingData()` no longer drops the end of the stream: what is left comes as a last event, a shorter PCM chunk or the last Opus packets, also when `deinit()` follows at once. `setLoopback()` no longer ends and restarts the stream.
 - fix web: `getFilterParamNames()` returned wrong or empty names and corrupted memory; with the Auto Gain filter it could hang the page.
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 

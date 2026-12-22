@@ -1,8 +1,10 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter_recorder/flutter_recorder.dart';
+import 'package:flutter_recorder/src/bindings/recorder_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// The text of a method of `recorder_io.dart` from [start] up to the `}` that
@@ -97,7 +99,8 @@ void main() {
       final dispose = _method(io, '  void disposeNativeCallables() {');
       final retired = dispose.indexOf('_retireDartCallbacks();');
       expect(retired, greaterThanOrEqualTo(0));
-      expect(dispose.indexOf('.close()'), greaterThan(retired));
+      expect(dispose.indexOf('_closeAfterQueuedCalls('), greaterThan(retired));
+      expect(dispose, isNot(contains('.close()')));
 
       final retire = _method(io, '  void _retireDartCallbacks() {');
       expect(
@@ -125,6 +128,128 @@ void main() {
       expect(start, contains('using('));
       expect(start, contains('path.toNativeUtf8(allocator: arena)'));
     });
+  });
+
+  // stopStreamingData() sends the end of the stream, and deinit() can follow
+  // it at once. The calls native threads have made to the callables are then
+  // still queued, and closing a callable drops them: the audio in them was
+  // lost, and the memory they carry with it. The callables are called here as
+  // the native threads do, with no device.
+  group('the calls queued when the callables are disposed', () {
+    final recorder = RecorderController().impl as RecorderFfi;
+
+    /// Calls the stream callable with a chunk of [length] bytes of [value].
+    void sendChunk(int value, int length) {
+      final chunk = malloc<Uint8>(length);
+      chunk.asTypedList(length).fillRange(0, length, value);
+      recorder.nativeStreamDataCallable!.nativeFunction
+          .asFunction<void Function(Pointer<UnsignedChar>, int)>()(
+        chunk.cast(),
+        length,
+      );
+    }
+
+    /// Calls the visualization callable with one channel of [samples]
+    /// samples, in one block, as the Analyzer does.
+    void sendPacket(int samples) {
+      final block = malloc<Uint8>(2 * sizeOf<Pointer<Float>>() + samples * 4);
+      final pointers = block.cast<Pointer<Float>>();
+      final wave = (block + 2 * sizeOf<Pointer<Float>>()).cast<Float>();
+      wave.asTypedList(samples).fillRange(0, samples, 0);
+      pointers[0] = wave;
+      pointers[1] = nullptr;
+      recorder.nativeVisualizationCallable!.nativeFunction
+          .asFunction<
+            void Function(
+              int,
+              Pointer<Pointer<Float>>,
+              int,
+              Pointer<Pointer<Float>>,
+              int,
+            )
+          >()(1, pointers, samples, pointers + 1, 0);
+    }
+
+    /// The queued calls run, and the callables close behind them.
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 1));
+
+    // The blocks of package:ffi's malloc are freed by the native side with
+    // free(), which on Windows is another allocator.
+    final skip = Platform.isWindows ? 'malloc is not the C one' : null;
+
+    test('deliver the audio, and nothing else', () async {
+      final chunks = <Uint8List>[];
+      var others = 0;
+      final subscriptions = [
+        recorder.uint8ListStream.listen((e) => chunks.add(e.rawData)),
+        recorder.audioVisualizationEvents.listen((_) => others++),
+        recorder.silenceChangedEvents.listen((_) => others++),
+        recorder.deviceNotificationEvents.listen((_) => others++),
+      ];
+      await recorder.setDartEventCallbacks();
+      sendChunk(1, 8192);
+      sendChunk(2, 100);
+      sendPacket(256);
+      recorder.nativeSilenceChangedCallable!.nativeFunction
+          .asFunction<void Function(bool, double)>()(true, -50);
+      recorder.nativeDeviceNotificationCallable!.nativeFunction
+          .asFunction<void Function(int)>()(0);
+      recorder.deinit();
+      expect(recorder.nativeStreamDataCallable, isNull);
+      expect(chunks, isEmpty, reason: 'the calls are queued');
+
+      await settle();
+      expect(chunks.map((c) => (c.first, c.length)), [(1, 8192), (2, 100)]);
+      expect(others, 0);
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+    }, skip: skip);
+
+    test('come before those of the next registration', () async {
+      final chunks = <int>[];
+      final subscription = recorder.uint8ListStream.listen(
+        (e) => chunks.add(e.rawData.first),
+      );
+      await recorder.setDartEventCallbacks();
+      sendChunk(1, 16);
+      final registered = recorder.setDartEventCallbacks();
+      sendChunk(2, 16);
+      await registered;
+      await settle();
+      expect(chunks, [1, 2]);
+      recorder.deinit();
+      await settle();
+      await subscription.cancel();
+    }, skip: skip);
+
+    test('leave the C heap as they found it', () async {
+      final heapInUse = _heapInUse();
+      if (heapInUse == null) {
+        markTestSkipped('the C heap is read on macOS and on Linux (glibc)');
+        return;
+      }
+      Future<void> round() async {
+        await recorder.setDartEventCallbacks();
+        sendChunk(1, 16384);
+        sendPacket(4096);
+        recorder.deinit();
+        await settle();
+      }
+
+      for (var i = 0; i < 20; i++) {
+        await round();
+      }
+      const rounds = 300;
+      final before = heapInUse();
+      for (var i = 0; i < rounds; i++) {
+        await round();
+      }
+      final perRound = (heapInUse() - before) / rounds;
+      // Dropped with their call: 16,384 and 16,400 bytes.
+      expect(perRound, lessThan(4096), reason: '$perRound bytes per round');
+    }, skip: skip);
   });
 
   // listCaptureDevices allocates the arrays the native side fills, and the

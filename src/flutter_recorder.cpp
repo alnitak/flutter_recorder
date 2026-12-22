@@ -9,6 +9,8 @@
 #include "filters/filters.h"
 
 #include <algorithm>
+#include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <stdint.h>
@@ -60,6 +62,25 @@ namespace {
   // engine_lifecycle_mutex, never after it.
   std::mutex device_lifecycle_mutex;
 
+  /// Holds device_lifecycle_mutex, except on the web. There the calls all
+  /// come from the main thread, and no teardown thread runs. In the
+  /// multi-threaded build opening the device suspends the call
+  /// (emscripten_sleep in ma_device_init) and gives the main thread back to
+  /// the page, which can make another of these calls before the first one has
+  /// ended: it would lock the mutex again on the same thread, which aborts
+  /// the module.
+  class DeviceLock {
+  public:
+#ifdef __EMSCRIPTEN__
+    DeviceLock() {}
+#else
+    DeviceLock() : mLock(device_lifecycle_mutex) {}
+
+  private:
+    std::lock_guard<std::mutex> mLock;
+#endif
+  };
+
   void deinitLocked();
 
   /// Waits for the thread of the last teardown request, if there is one.
@@ -87,15 +108,18 @@ namespace {
     nativeStreamDataCallback = nullptr;
     dartDeviceNotificationCallback = nullptr;
     nativeDeviceNotificationCallback = nullptr;
+    // With the gate held too: later it could be the callable of an engine
+    // that has registered since.
+    Analyzer::instance().setDataCallback(nullptr);
   }
 
   /// Stops the visualization once its callable has been retired. Call it
   /// after the Registration has been released: stopping joins the Analyzer
   /// worker, and the worker takes the gate shared before every packet, so
-  /// joining it with the gate held waits forever.
+  /// joining it with the gate held waits forever. By then another engine may
+  /// have registered: its visualization is left alone.
   void stopVisualizationAfterRetire() {
-    Analyzer::instance().setDataCallback(nullptr);
-    Analyzer::instance().setVisualizationEnabled(false);
+    Analyzer::instance().disableIfRetired();
   }
 }
 
@@ -177,15 +201,59 @@ static void postStreamToWorker(int messagePtr, int audioDataPtr, int audioDataLe
     free((void*)(uintptr_t)audioDataPtr);
 }
 
+#ifdef MA_ENABLE_AUDIO_WORKLETS
+// The chunks of the audio thread are posted to the main thread, and wait
+// there for its event loop. The end of a stream is sent by the main thread
+// itself (stopStreamingData, startStreamingData): while chunks of the audio
+// thread wait it is held back, and sent after the last of them.
+namespace {
+  struct HeldStreamChunk {
+    int message;
+    int data;
+    int length;
+    // Sent once the main thread has handled this many posted chunks.
+    uint32_t after;
+  };
+  // The chunks posted by the audio thread. A chunk is sent by either thread
+  // with the lock of the stream held.
+  std::atomic<uint32_t> streamChunksPosted{0};
+  // The posted chunks the main thread has handled, and the ones it holds
+  // back. Main thread only.
+  uint32_t streamChunksHandled = 0;
+  std::deque<HeldStreamChunk> heldStreamChunks;
+}
+
+/// Runs on the main thread for each chunk posted by the audio thread.
+static void postPostedStreamToWorker(int messagePtr, int audioDataPtr, int audioDataLength)
+{
+    postStreamToWorker(messagePtr, audioDataPtr, audioDataLength);
+    streamChunksHandled++;
+    while (!heldStreamChunks.empty() && heldStreamChunks.front().after == streamChunksHandled)
+    {
+        const HeldStreamChunk chunk = heldStreamChunks.front();
+        heldStreamChunks.pop_front();
+        postStreamToWorker(chunk.message, chunk.data, chunk.length);
+    }
+}
+#endif
+
 /// Post a stream of audio data with the web worker.
 FFI_PLUGIN_EXPORT void flutter_recorder_sendStreamToWorker(const char *message, const unsigned char *audioData, int audioDataLength)
 {
 #ifdef MA_ENABLE_AUDIO_WORKLETS
     if (!emscripten_is_main_browser_thread())
     {
+        streamChunksPosted.fetch_add(1);
         emscripten_audio_worklet_post_function_viii(
-            EMSCRIPTEN_AUDIO_MAIN_THREAD, postStreamToWorker,
+            EMSCRIPTEN_AUDIO_MAIN_THREAD, postPostedStreamToWorker,
             (int)(uintptr_t)message, (int)(uintptr_t)audioData, audioDataLength);
+        return;
+    }
+    const uint32_t posted = streamChunksPosted.load();
+    if (posted != streamChunksHandled)
+    {
+        heldStreamChunks.push_back({(int)(uintptr_t)message, (int)(uintptr_t)audioData,
+                                    audioDataLength, posted});
         return;
     }
 #endif
@@ -387,7 +455,7 @@ FFI_PLUGIN_EXPORT bool flutter_recorder_requestEngineTeardownForEngine(int64_t e
     flutter_recorder_clearDartCallbackRegistrationsForEngine(engine_id);
 
     std::thread worker([generation]() {
-        std::lock_guard<std::mutex> device(device_lifecycle_mutex);
+        DeviceLock device;
         {
             std::lock_guard<std::mutex> guard(engine_lifecycle_mutex);
             // Another engine has prepared an initialization since the
@@ -523,7 +591,7 @@ namespace {
   void deinitAtExit()
   {
     joinTeardownThread();
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     deinitLocked();
   }
 #endif
@@ -540,7 +608,7 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
     // A teardown asked for by a previous engine has run by now, or does
     // nothing: this engine has prepared its initialization.
     joinTeardownThread();
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     if (!mFilters)
     {
         mFilters = std::make_unique<Filters>(sampleRate);
@@ -559,7 +627,7 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_init(
 
 FFI_PLUGIN_EXPORT void flutter_recorder_deinit()
 {
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     deinitLocked();
 }
 
@@ -575,7 +643,7 @@ FFI_PLUGIN_EXPORT int flutter_recorder_isDeviceStarted()
 
 FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_start()
 {
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     if (!capture.isInited())
         return captureNotInited;
     return capture.start();
@@ -583,7 +651,7 @@ FFI_PLUGIN_EXPORT enum CaptureErrors flutter_recorder_start()
 
 FFI_PLUGIN_EXPORT void flutter_recorder_stop()
 {
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     Analyzer::instance().setVisualizationEnabled(false);
     if (capture.isRecording)
         capture.stopRecording();
@@ -686,7 +754,7 @@ FFI_PLUGIN_EXPORT void flutter_recorder_setFftDecibelRange(float minDecibels, fl
 
 FFI_PLUGIN_EXPORT void flutter_recorder_setLoopback(bool enable)
 {
-    std::lock_guard<std::mutex> lock(device_lifecycle_mutex);
+    DeviceLock lock;
     if (capture.isLoopback() == enable)
         return;
     capture.setLoopback(enable);
