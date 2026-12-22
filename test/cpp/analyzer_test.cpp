@@ -17,7 +17,10 @@
 //              leaves no NaN in the bins;
 //   range      setMinMaxDecibels ignores a NaN or infinite value and a
 //              minimum that is not below the maximum, and applies a good
-//              range.
+//              range;
+//   mismatch   a block with no channels or fewer is ignored, and one with
+//              another number of channels than the visualization was enabled
+//              with is merged without reading past its end.
 //
 // No audio device, no assets. The analyzer's worker thread is real, so each
 // case waits (with a timeout) for the packets it expects.
@@ -463,6 +466,27 @@ void caseRange()
     std::printf("    a NaN, infinite or inverted range changes nothing\n");
 }
 
+void caseChannelMismatch()
+{
+    Analyzer a;
+    a.setSmoothing(0.f, 0.f);
+    enable(a, VISUALIZATION_CHANNEL_MERGED, 4);
+
+    auto stereo = tone({kAmp, kAmp});
+    a.onAudioData(stereo.data(), kWindow, 0);
+    a.onAudioData(stereo.data(), kWindow, -1);
+
+    Packet p;
+    if (!feed(a, stereo, 2, p))
+        return;
+    CHECK(p.channels == 1, "merged channels: %d", p.channels);
+    const float expected = normalized(kSteadyDb);
+    CHECK(std::fabs(p.bins[0][kBin] - expected) < 0.01f,
+          "merged 2ch on 4ch analyzer peak bin %d: %f vs %f",
+          kBin, p.bins[0][kBin], expected);
+    std::printf("    mismatched and non-positive channel counts stay in bounds\n");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -485,6 +509,7 @@ int main(int argc, char **argv)
         {"smoothing", caseSmoothing},
         {"nonfinite", caseNonFinite},
         {"range", caseRange},
+        {"mismatch", caseChannelMismatch},
     };
     const char *only = argc > 1 ? argv[1] : nullptr;
     int ran = 0;
