@@ -251,25 +251,48 @@ void EchoCancellation::feedPlaybackData(const void *pData, ma_uint32 frameCount,
 
     std::vector<spx_int16_t> mixed;
     const std::vector<spx_int16_t> *reference = &inputS16;
-    if (channels == 2 && target == 1)
+    if (channels != target)
     {
-        // Downmix stereo to mono
-        mixed.resize(frameCount);
-        for (ma_uint32 i = 0; i < frameCount; i++)
+        mixed.resize(static_cast<size_t>(frameCount) * target);
+        if (target == 1)
         {
-            int32_t sum = static_cast<int32_t>(inputS16[i * 2]) + static_cast<int32_t>(inputS16[i * 2 + 1]);
-            mixed[i] = static_cast<spx_int16_t>(sum / 2);
+            for (ma_uint32 i = 0; i < frameCount; i++)
+            {
+                int64_t sum = 0;
+                for (unsigned int c = 0; c < channels; c++)
+                    sum += inputS16[static_cast<size_t>(i) * channels + c];
+                mixed[i] = static_cast<spx_int16_t>(sum / static_cast<int64_t>(channels));
+            }
         }
-        reference = &mixed;
-    }
-    else if (channels == 1 && target == 2)
-    {
-        // Upmix mono to stereo
-        mixed.resize(static_cast<size_t>(frameCount) * 2);
-        for (ma_uint32 i = 0; i < frameCount; i++)
+        else if (channels == 1)
         {
-            mixed[i * 2] = inputS16[i];
-            mixed[i * 2 + 1] = inputS16[i];
+            for (ma_uint32 i = 0; i < frameCount; i++)
+            {
+                for (unsigned int c = 0; c < target; c++)
+                    mixed[static_cast<size_t>(i) * target + c] = inputS16[i];
+            }
+        }
+        else
+        {
+            ma_channel_converter_config config = ma_channel_converter_config_init(
+                ma_format_s16, channels, nullptr, target, nullptr, ma_channel_mix_mode_default);
+            ma_channel_converter converter;
+            if (ma_channel_converter_init(&config, nullptr, &converter) == MA_SUCCESS)
+            {
+                ma_channel_converter_process_pcm_frames(&converter, mixed.data(), inputS16.data(), frameCount);
+                ma_channel_converter_uninit(&converter, nullptr);
+            }
+            else
+            {
+                const unsigned int common = std::min(channels, target);
+                for (ma_uint32 i = 0; i < frameCount; i++)
+                {
+                    for (unsigned int c = 0; c < common; c++)
+                        mixed[static_cast<size_t>(i) * target + c] = inputS16[static_cast<size_t>(i) * channels + c];
+                    for (unsigned int c = common; c < target; c++)
+                        mixed[static_cast<size_t>(i) * target + c] = 0;
+                }
+            }
         }
         reference = &mixed;
     }
