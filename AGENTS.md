@@ -65,6 +65,7 @@ flutter_recorder/
 │       │   ├── recorder_io.dart  # FFI implementation for IO platforms
 │       │   ├── recorder_web.dart # WASM implementation for web
 │       │   ├── js_extension.dart # JavaScript interop helpers
+│       │   ├── web_microphone.dart # Hook of getUserMedia: the recorder's constraints and stream
 │       │   ├── darwin_engine_lifecycle.dart  # iOS/macOS engine handshake (method channel)
 │       │   └── flutter_recorder_bindings_generated.dart  # Auto-generated FFI bindings
 │       ├── exceptions/           # Custom exceptions
@@ -160,6 +161,7 @@ The plugin uses a platform abstraction pattern:
 - Silence, stream and device events are posted from C++ to a Web Worker (`web/worker.dart`), which posts them back to the page, where `lib/src/worker/worker.dart` turns them into a Dart stream. Visualization packets are delivered by a direct JS call on the main thread.
 - In the multi-threaded build a stream chunk of the audio thread waits for the event loop of the main thread, while the main thread sends the end of a stream itself: `flutter_recorder_sendStreamToWorker` holds that back until the chunks posted before it have been handled.
 - JS interop bridges Dart and WASM (`lib/src/bindings/js_extension.dart`).
+- miniaudio calls `getUserMedia` itself, once for each device it opens, and does not stop the tracks. `WebMicrophone` (`lib/src/bindings/web_microphone.dart`) hooks it to set the constraints of `WebInputPreset` and to stop the stream at `deinit()`. The hook sees the calls of the whole page: a code path that makes the module open the device calls `beginOpening()` first, so that the recorder's call is told from those of the app, which are left as they are.
 
 ### Engine Lifecycle and Dart Callbacks
 A hot restart or a destroyed `FlutterEngine` takes the Dart isolate away without asking native code first, while native threads may still hold its callables. Two pieces deal with that:
@@ -363,6 +365,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `skills_install_test.dart` — the installer of the agent skills (`bin/skills.dart`).
   - `system_xiph_test.dart` — on Linux and macOS, runs the build hook with `<os>_use_system_xiph`; skipped unless `pkg-config` finds `ogg`, `opus` and `speexdsp`.
   - `web_build_test.dart` — the two glue files checked into `web/` have what the Dart code reads, and the options `web/compile_wasm.sh` must keep (no `EXPORT_ALL`, `emmalloc` for the multi-threaded build, `ASYNCIFY` only there). Each function of `src/flutter_recorder.h` takes, in both modules and in `js_extension.dart`, the number of arguments the header gives it: the modules are built with `ASSERTIONS`, which abort on a call with another number, so a module not rebuilt after a signature changed fails here. When `node` is installed, runs `test/js/web_param_names.js` against both modules.
+  - `web_microphone_test.dart` — when `node` is installed, compiles `test/js/web_microphone_exports.dart` with `dart compile js` and runs `test/js/web_microphone_test.js` against it.
   - `web_browser_test.dart` — opens `test/js/browser_test.html` in a headless Chrome or Chromium with its fake microphone (macOS and Linux, when one is installed or `CHROME_EXECUTABLE` is set; skipped too when the browser gives no audio): what Node cannot run of the multi-threaded module, the AudioWorklet thread and the calls made while a device opens.
   - `visualization_lifetime_test.dart` — builds and runs `test/cpp/visualization_lifetime_test.cpp` (macOS and Linux) with ASan/UBSan, and LeakSanitizer on Linux.
   - `windows_native_loading_test.dart` — on Windows, the library and its bundled DLLs load.
@@ -384,6 +387,7 @@ Run with `flutter test` in the repository root. No test opens a capture device. 
   - `recording_test.cpp` — plays the audio thread: calls `data_callback()` with a known signal and reads the WAV and Ogg Opus files back (silence, pre-roll, pause, restart; `seconds`: the bounds of `setSecondsOfAudioToWriteBefore`; `preroll`: 5 s kept are written over the next callbacks, never all in one, also when a silence, a stop, a pause, new seconds, the end of silence detection or the device opened again comes in between, also during a second silence; `tail`: every frame given to the stream is delivered, the PCM rest as a last, shorter chunk at the stop or before a stream started in its place, no chunk cut short when the device is opened again, and the last Opus packets carry the end of the audio). Links `src/capture.cpp` and the writers with only miniaudio's null backend. Run by `test/recording_test.dart`.
 - **Node scripts** (`test/js/`), run with the modules checked into `web/`:
   - `web_param_names.js` — calls `_flutter_recorder_getFilterParamNames` as `recorder_web.dart` does, with an array of one pointer per parameter or shorter: the count, the names, and nothing written past the array. Run by `test/web_build_test.dart`, for both modules.
+  - `web_microphone_test.js` — `WebMicrophone` against a fake `navigator.mediaDevices`: the call of the recorder gets its constraints and its stream is stopped at the close or when the device is opened again, also one allowed late; the calls and the streams of the app are left alone; a refusal reaches the caller unchanged. Run by `test/web_microphone_test.dart`.
 - **Browser page** (`test/js/browser_test.html`): `deinit()` while `init()` is pending, `stop()` and `deinit()` while `setLoopback()` opens the device, and the end of a stream after the chunks the audio thread had posted, with the main thread kept busy. Run by `test/web_browser_test.dart`.
 
 Sanitizers: AddressSanitizer + UBSan (`-fsanitize=address,undefined`) and ThreadSanitizer are separate builds. ThreadSanitizer builds: `callback_retire_test.cpp`, `api_race_test.cpp`, `engine_teardown_test.cpp`, `exit_test.cpp`.

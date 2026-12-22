@@ -11,6 +11,9 @@
 - improve: echo cancellation, Ogg Opus recording and streaming no longer allocate memory on the audio thread while capturing, which lowers the risk of dropouts.
 - fix: `stopStreamingData()` no longer drops the end of the stream: what is left comes as a last event, a shorter PCM chunk or the last Opus packets, also when `deinit()` follows at once. `setLoopback()` no longer ends and restarts the stream.
 - fix web: `getFilterParamNames()` returned wrong or empty names and corrupted memory; with the Auto Gain filter it could hang the page.
+- fix web: a microphone or camera request refused by the browser (a blocked permission, a missing device) could leave the app waiting forever. Thanks to @ab-famedly and @td-famedly #77
+- fix web: the recorder no longer changes the camera and microphone requests of the app. After `init()`, asking for the camera alone also asked for the microphone, and `webInputPreset` was applied to the app's own audio too.
+- fix web: `deinit()` stops the microphone of the recorder only. Before, it could stop the app's own camera or microphone, for example during a video call, and leave the recorder's one on.
 - fix windows: the plugin did not build on Windows on Arm (with `windows_use_system_xiph`).
 
 ## 2.1.1 (20 Dec 2026)

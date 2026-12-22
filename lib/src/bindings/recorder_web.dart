@@ -8,6 +8,7 @@ import 'package:flutter_recorder/src/audio_data_container.dart';
 import 'package:flutter_recorder/src/audio_visualization_data.dart';
 import 'package:flutter_recorder/src/bindings/js_extension.dart';
 import 'package:flutter_recorder/src/bindings/recorder.dart';
+import 'package:flutter_recorder/src/bindings/web_microphone.dart';
 import 'package:flutter_recorder/src/enums.dart';
 import 'package:flutter_recorder/src/exceptions/exceptions.dart';
 import 'package:flutter_recorder/src/filters/filters.dart';
@@ -31,8 +32,10 @@ class RecorderController {
 @internal
 class RecorderWeb extends RecorderImpl {
   RecorderWeb() {
-    _hookGetUserMedia();
+    _microphone.hook();
   }
+
+  final WebMicrophone _microphone = WebMicrophone();
 
   SilenceCallback? _silenceCallback;
   void Function(AudioVisualizationData data)? _visualizationCallback;
@@ -69,87 +72,12 @@ class RecorderWeb extends RecorderImpl {
     return ret;
   }
 
-  bool _getUserMediaHooked = false;
-
-  void _hookGetUserMedia() {
-    if (_getUserMediaHooked) return;
-    _getUserMediaHooked = true;
-    try {
-      final nav = globalContext.getProperty<JSObject?>('navigator'.toJS);
-      final mediaDevices = nav?.getProperty<JSObject?>('mediaDevices'.toJS);
-      if (mediaDevices == null) return;
-
-      final origGetUserMedia = mediaDevices.getProperty<JSFunction?>(
-        'getUserMedia'.toJS,
-      );
-      if (origGetUserMedia == null) return;
-
-      JSPromise customGetUserMedia(JSObject? rawConstraints) {
-        final constraints = rawConstraints ?? JSObject();
-        final stored = globalContext.getProperty<JSObject?>(
-          '_flutterRecorderWebAudioConstraints'.toJS,
-        );
-
-        if (stored != null) {
-          final audioProp = constraints.getProperty<JSAny?>('audio'.toJS);
-          if (audioProp != null && audioProp.isA<JSBoolean>()) {
-            constraints.setProperty('audio'.toJS, stored);
-          } else if (audioProp != null && audioProp.isA<JSObject>()) {
-            final audioObj = audioProp as JSObject;
-            final echo = stored.getProperty<JSBoolean?>(
-              'echoCancellation'.toJS,
-            );
-            final agc = stored.getProperty<JSBoolean?>('autoGainControl'.toJS);
-            final noise = stored.getProperty<JSBoolean?>(
-              'noiseSuppression'.toJS,
-            );
-            if (echo != null) {
-              audioObj.setProperty('echoCancellation'.toJS, echo);
-            }
-            if (agc != null) {
-              audioObj.setProperty('autoGainControl'.toJS, agc);
-            }
-            if (noise != null) {
-              audioObj.setProperty('noiseSuppression'.toJS, noise);
-            }
-          } else if (audioProp == null) {
-            constraints.setProperty('audio'.toJS, stored);
-          }
-        }
-
-        final promise =
-            (origGetUserMedia.callAsFunction(mediaDevices, constraints)
-                as JSPromise?)!;
-
-        // Chained on the browser's promise: a Dart future converted back with
-        // toJS cannot box a DOMException, so a refused request would throw
-        // instead of rejecting, and the caller would wait forever.
-        return promise.callMethod<JSPromise>(
-          'then'.toJS,
-          ((JSAny? stream) {
-            if (stream != null) {
-              globalContext.setProperty(
-                '_flutterRecorderActiveMediaStream'.toJS,
-                stream as JSObject,
-              );
-            }
-            return stream;
-          }).toJS,
-        );
-      }
-
-      mediaDevices.setProperty('getUserMedia'.toJS, customGetUserMedia.toJS);
-    } catch (_) {
-      // Ignore if navigator.mediaDevices is not available or restricted
-    }
-  }
-
   /// Waits for the WASM module to finish loading. `Recorder.init()` can be
   /// called by the app while `init_recorder_module.dart.js` is still
   /// instantiating the module; without this the first bindings call would hit
   /// a not-yet-defined `RecorderModule`.
   Future<void> _ensureModuleReady() async {
-    _hookGetUserMedia();
+    _microphone.hook();
     if (_isModuleInstantiated()) return;
     final ready = flutterRecorderReady;
     if (ready != null) {
@@ -398,14 +326,20 @@ class RecorderWeb extends RecorderImpl {
   }) async {
     _applyWebInputPreset(webInputPreset ?? WebInputPreset.unprocessed);
     await _ensureModuleReady();
-    final error = await _callEngineAsync('flutter_recorder_init', [
-      deviceID,
-      format.value,
-      sampleRate,
-      channels.count,
-      androidInputPreset?.value ?? 0,
-      iosInputPreset?.value ?? 0,
-    ]);
+    _microphone.beginOpening();
+    final int error;
+    try {
+      error = await _callEngineAsync('flutter_recorder_init', [
+        deviceID,
+        format.value,
+        sampleRate,
+        channels.count,
+        androidInputPreset?.value ?? 0,
+        iosInputPreset?.value ?? 0,
+      ]);
+    } finally {
+      _microphone.endOpening();
+    }
     if (CaptureErrors.fromValue(error) != CaptureErrors.captureNoError) {
       throw RecorderCppException.fromRecorderError(
         CaptureErrors.fromValue(error),
@@ -425,23 +359,7 @@ class RecorderWeb extends RecorderImpl {
   @override
   void deinit() {
     _silenceCallback = null;
-    final activeStream = globalContext.getProperty<JSObject?>(
-      '_flutterRecorderActiveMediaStream'.toJS,
-    );
-    if (activeStream != null) {
-      try {
-        final getTracks = activeStream.getProperty<JSFunction>(
-          'getTracks'.toJS,
-        );
-        final tracks =
-            getTracks.callAsFunction(activeStream)! as JSArray<JSObject>;
-        for (var i = 0; i < tracks.length; i++) {
-          final track = tracks[i];
-          track.getProperty<JSFunction>('stop'.toJS).callAsFunction(track);
-        }
-      } catch (_) {}
-      globalContext.setProperty('_flutterRecorderActiveMediaStream'.toJS, null);
-    }
+    _microphone.close();
     if (_isModuleInstantiated()) {
       wasmDeinit();
     }
@@ -625,7 +543,13 @@ class RecorderWeb extends RecorderImpl {
 
   @override
   void setLoopback({required bool enable}) {
+    // The module opens the device again, unless loopback is already so.
+    final reopens = isDeviceInitialized() && isLoopbackEnabled() != enable;
+    if (reopens) _microphone.beginOpening();
     wasmSetLoopback(enable);
+    // The multi-threaded module returns before it has opened the device, and
+    // asks for the microphone later.
+    if (flutterRecorderHasAsyncify != true) _microphone.endOpening();
   }
 
   @override
@@ -658,8 +582,6 @@ class RecorderWeb extends RecorderImpl {
   }
 
   void _applyWebInputPreset(WebInputPreset preset) {
-    _hookGetUserMedia();
-
     final bool echoCancellation;
     final bool autoGainControl;
     final bool noiseSuppression;
@@ -687,17 +609,10 @@ class RecorderWeb extends RecorderImpl {
         noiseSuppression = false;
     }
 
-    final constraints =
-        <String, Object>{
-              'echoCancellation': echoCancellation,
-              'autoGainControl': autoGainControl,
-              'noiseSuppression': noiseSuppression,
-            }.jsify()!
-            as JSObject;
-
-    globalContext.setProperty(
-      '_flutterRecorderWebAudioConstraints'.toJS,
-      constraints,
+    _microphone.setConstraints(
+      echoCancellation: echoCancellation,
+      autoGainControl: autoGainControl,
+      noiseSuppression: noiseSuppression,
     );
   }
 }
