@@ -126,6 +126,50 @@ void testFiltersKeepTheLastFiniteValue()
             "a filter made again for another sample rate should get the "
             "last finite value");
 }
+
+// A playback reference with more than two channels (such as 4-channel or 5.1
+// output) must be mixed down to the capture channel count so its samples stay
+// frame-aligned with the microphone input instead of being pushed raw.
+void testMultichannelPlaybackReference()
+{
+    constexpr unsigned int kChannelsIn = 4;
+    constexpr ma_uint32 kBlock = 480;
+    constexpr int kBlocks = 40;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+
+    EchoCancellation aec(kSampleRate, 1);
+    aec.setParamValue(EchoCancellation::DenoiseEnabled, 0.0f);
+
+    double lastInputEnergy = 0.0;
+    double lastOutputEnergy = 0.0;
+    for (int b = 0; b < kBlocks; ++b)
+    {
+        std::vector<float> playback(static_cast<size_t>(kBlock) * kChannelsIn);
+        std::vector<float> mic(kBlock);
+        for (ma_uint32 i = 0; i < kBlock; ++i)
+        {
+            const float t = static_cast<float>(b * kBlock + i) / static_cast<float>(kSampleRate);
+            const float s = 0.4f * std::sin(kTwoPi * 440.0f * t) +
+                            0.3f * std::sin(kTwoPi * 1000.0f * t);
+            mic[i] = s;
+            for (unsigned int c = 0; c < kChannelsIn; ++c)
+                playback[i * kChannelsIn + c] = s;
+        }
+        aec.feedPlaybackData(playback.data(), kBlock, kChannelsIn, ma_format_f32);
+        std::vector<float> processed = mic;
+        aec.process(processed.data(), kBlock, 1, ma_format_f32);
+        if (b >= kBlocks - 5)
+        {
+            for (ma_uint32 i = 0; i < kBlock; ++i)
+            {
+                lastInputEnergy += static_cast<double>(mic[i]) * mic[i];
+                lastOutputEnergy += static_cast<double>(processed[i]) * processed[i];
+            }
+        }
+    }
+    require(lastOutputEnergy < lastInputEnergy * 0.1,
+            "4-channel playback reference should cancel mono echo");
+}
 } // namespace
 
 int main()
@@ -133,5 +177,6 @@ int main()
     testNonFiniteParamsAreIgnored();
     testFiniteParamsClampAndApply();
     testFiltersKeepTheLastFiniteValue();
+    testMultichannelPlaybackReference();
     return 0;
 }
